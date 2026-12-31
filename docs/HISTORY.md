@@ -7,6 +7,15 @@ verify against the code before relying on any specific file/function/flag name.
 
 ---
 
+## Release v2.2.1 (2027-01-01)
+
+Updates libraries with known vulnerabilities: Wails 2.13.0, Echo 4.16.3, gRPC
+1.83.2, jsonparser 1.1.2, sftp 1.13.13 and, for the build, Vite 8.4.6. No other
+changes. Advisories for the `ollama` server have no fixed release; the app
+contains only the `ollama` client.
+
+---
+
 ## Release v2.2.0 (2027-01-01)
 
 Security release for the workspace sandbox, Git, browser tabs and previews.
