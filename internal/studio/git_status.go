@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/ginkida/gokin-studio/internal/engine/git"
 	"github.com/ginkida/gokin-studio/internal/engine/wsl"
 	"io"
 	"os/exec"
@@ -305,8 +306,10 @@ func normalizeGitReviewStatus(code string) string {
 func runBoundedGitReview(dir string, limit int, args ...string) ([]byte, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitReadTimeout)
 	defer cancel()
-	full := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", dir}
-	full = append(full, args...)
+	full, err := git.SafeArgs(ctx, dir, append([]string{"-C", dir}, args...)...)
+	if err != nil {
+		return nil, false, err
+	}
 	cmd := exec.CommandContext(ctx, "git", full...)
 	wsl.ApplyGit(cmd, dir, append([]string{"git"}, full...))
 	cmd.WaitDelay = gitWaitDelay
@@ -582,7 +585,10 @@ func runGit(dir string, args ...string) string {
 func runGitWithTimeout(dir string, timeout time.Duration, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	full := append([]string{"-C", dir}, args...)
+	full, err := git.SafeArgs(ctx, dir, append([]string{"-C", dir}, args...)...)
+	if err != nil {
+		return ""
+	}
 	cmd := exec.CommandContext(ctx, "git", full...)
 	// A WSL project's repository lives inside the distro, so Windows-side git
 	// would read it over 9P and disagree with the distro about permissions and

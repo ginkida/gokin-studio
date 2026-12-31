@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ginkida/gokin-studio/internal/engine/git"
 	"github.com/ginkida/gokin-studio/internal/engine/wsl"
 )
 
@@ -130,7 +131,7 @@ func safeRelativeWorktreePath(rel string) bool {
 	return clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
 }
 
-func loadSessionWorktree(projectID string, session *ChatSession) {
+func loadSessionWorktree(projectID, projectDir string, session *ChatSession) {
 	record, err := loadSessionWorktreeRecord(projectID, session.ID)
 	if err != nil {
 		session.WorktreeError = err.Error()
@@ -148,12 +149,86 @@ func loadSessionWorktree(projectID string, session *ChatSession) {
 	session.WorktreeWorkDir = workDir
 	session.WorktreeBranch = record.Branch
 	session.WorktreeBaseHead = record.BaseHead
-	if err := validateLoadedSessionWorktree(checkout, workDir, record.Branch); err != nil {
+	gitDir, err := registeredWorktreeGitDir(projectDir, checkout)
+	if err != nil {
+		session.WorktreeError = err.Error()
+		return
+	}
+	session.WorktreeGitDir = gitDir
+	if err := validateLoadedSessionWorktree(checkout, workDir, gitDir, record.Branch); err != nil {
 		session.WorktreeError = err.Error()
 	}
 }
 
-func validateLoadedSessionWorktree(checkout, workDir, branch string) error {
+// registeredWorktreeGitDir finds the metadata directory that the project's own
+// repository keeps for checkout. The checkout is writable by sandboxed commands,
+// so its .git file cannot answer this.
+func registeredWorktreeGitDir(projectDir, checkout string) (string, error) {
+	notRegistered := errors.New("isolated worktree is no longer registered with Git")
+	common, err := runGitWorktreeCommand(projectDir, "rev-parse", "--git-common-dir")
+	if err != nil || common == "" {
+		return "", notRegistered
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(projectDir, common)
+	}
+	canonicalCheckout, err := filepath.EvalSymlinks(checkout)
+	if err != nil {
+		return "", fmt.Errorf("isolated worktree is unavailable: %w", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if err != nil {
+		return "", notRegistered
+	}
+	for _, entry := range entries {
+		gitDir := filepath.Join(common, "worktrees", entry.Name())
+		data, err := readRegularFileLimited(filepath.Join(gitDir, "gitdir"), sessionWorktreeRecordMax)
+		if err != nil {
+			continue
+		}
+		pointer := filepath.FromSlash(strings.TrimSpace(string(data)))
+		if !filepath.IsAbs(pointer) {
+			pointer = filepath.Join(gitDir, pointer)
+		}
+		if owner, err := filepath.EvalSymlinks(filepath.Dir(pointer)); err == nil && owner == canonicalCheckout {
+			return filepath.EvalSymlinks(gitDir)
+		}
+	}
+	return "", notRegistered
+}
+
+// checkWorktreePointer rejects a checkout whose .git no longer leads to gitDir.
+// Any other target would hand Studio's Git calls a configuration chosen by a
+// command that ran inside the checkout.
+func checkWorktreePointer(checkout, gitDir string) error {
+	replaced := errors.New("isolated worktree's .git file was replaced")
+	pointerPath := filepath.Join(checkout, ".git")
+	info, err := os.Lstat(pointerPath)
+	if err != nil {
+		return errors.New("isolated worktree is no longer registered with Git")
+	}
+	if !info.Mode().IsRegular() {
+		return replaced
+	}
+	data, err := readRegularFileLimited(pointerPath, sessionWorktreeRecordMax)
+	if err != nil {
+		return replaced
+	}
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+	if !ok {
+		return replaced
+	}
+	target = filepath.FromSlash(target)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(checkout, target)
+	}
+	if resolved, err := filepath.EvalSymlinks(target); err != nil || resolved != gitDir {
+		return replaced
+	}
+	return nil
+}
+
+func validateLoadedSessionWorktree(checkout, workDir, gitDir, branch string) error {
 	checkoutInfo, err := os.Lstat(checkout)
 	if err != nil {
 		return fmt.Errorf("isolated worktree is unavailable: %w", err)
@@ -164,6 +239,9 @@ func validateLoadedSessionWorktree(checkout, workDir, branch string) error {
 	workInfo, err := os.Stat(workDir)
 	if err != nil || !workInfo.IsDir() {
 		return fmt.Errorf("isolated session working directory is unavailable")
+	}
+	if err := checkWorktreePointer(checkout, gitDir); err != nil {
+		return err
 	}
 	top, err := runGitWorktreeCommand(workDir, "rev-parse", "--show-toplevel")
 	if err != nil || top == "" {
@@ -178,6 +256,14 @@ func validateLoadedSessionWorktree(checkout, workDir, branch string) error {
 	rel, relErr := filepath.Rel(canonicalCheckout, canonicalWorkDir)
 	if relErr != nil || !safeRelativeWorktreePath(rel) {
 		return fmt.Errorf("isolated session working directory escapes its checkout")
+	}
+	// workDir may lie below the checkout, where Git would find another .git first.
+	usedGitDir, err := runGitWorktreeCommand(workDir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return fmt.Errorf("isolated worktree is no longer registered with Git")
+	}
+	if resolved, err := filepath.EvalSymlinks(usedGitDir); err != nil || resolved != gitDir {
+		return fmt.Errorf("isolated session working directory contains another Git repository")
 	}
 	currentBranch, err := runGitWorktreeCommand(workDir, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
@@ -201,6 +287,7 @@ func sessionWorkingDirectory(project *Project, session *ChatSession) (string, er
 	session.mu.RLock()
 	checkout := session.WorktreePath
 	workDir := session.WorktreeWorkDir
+	gitDir := session.WorktreeGitDir
 	branch := session.WorktreeBranch
 	worktreeErr := session.WorktreeError
 	session.mu.RUnlock()
@@ -210,7 +297,7 @@ func sessionWorkingDirectory(project *Project, session *ChatSession) (string, er
 	if checkout == "" {
 		return projectDir, nil
 	}
-	if err := validateLoadedSessionWorktree(checkout, workDir, branch); err != nil {
+	if err := validateLoadedSessionWorktree(checkout, workDir, gitDir, branch); err != nil {
 		session.mu.Lock()
 		if session.WorktreePath == checkout && session.WorktreeWorkDir == workDir {
 			session.WorktreeError = err.Error()
@@ -311,7 +398,7 @@ func provisionSessionWorktree(project *Project, session *ChatSession, startDir s
 		_, _ = runGitWorktreeCommand(canonicalRepo, "branch", "-D", branch)
 		return fmt.Errorf("persist isolated worktree metadata: %w", err)
 	}
-	loadSessionWorktree(project.ID, session)
+	loadSessionWorktree(project.ID, projectDir, session)
 	if session.WorktreeError != "" {
 		_ = os.Remove(sessionWorktreeRecordPath(project.ID, session.ID))
 		_, _ = runGitWorktreeCommand(canonicalRepo, "worktree", "remove", "--force", checkout)
@@ -329,8 +416,10 @@ func runGitWorktreeCommand(dir string, args ...string) (string, error) {
 func runGitWorktreeCommandRaw(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), sessionWorktreeGitTimeout)
 	defer cancel()
-	full := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", dir}
-	full = append(full, args...)
+	full, err := git.SafeArgs(ctx, dir, append([]string{"-C", dir}, args...)...)
+	if err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	// ApplyGit clears cmd.Env, which is correct: a Windows environment does not
@@ -340,7 +429,7 @@ func runGitWorktreeCommandRaw(dir string, args ...string) (string, error) {
 	output := &cappedCommandOutput{limit: maxGitOutputBytes}
 	cmd.Stdout = output
 	cmd.Stderr = output
-	err := cmd.Run()
+	err = cmd.Run()
 	return output.String(), err
 }
 
@@ -444,12 +533,13 @@ func sessionWorktreeStatus(session *ChatSession) SessionWorktreeStatus {
 	}
 	checkout := session.WorktreePath
 	workDir := session.WorktreeWorkDir
+	gitDir := session.WorktreeGitDir
 	branch := session.WorktreeBranch
 	session.mu.RUnlock()
 	if !status.Isolated || status.Error != "" {
 		return status
 	}
-	if err := validateLoadedSessionWorktree(checkout, workDir, branch); err != nil {
+	if err := validateLoadedSessionWorktree(checkout, workDir, gitDir, branch); err != nil {
 		status.Error = err.Error()
 		session.mu.Lock()
 		if session.WorktreePath == checkout && session.WorktreeWorkDir == workDir {
@@ -545,6 +635,7 @@ func removeSessionWorktreeAt(project *Project, session *ChatSession, projectDir 
 	session.mu.Lock()
 	session.WorktreePath = ""
 	session.WorktreeWorkDir = ""
+	session.WorktreeGitDir = ""
 	session.WorktreeBranch = ""
 	session.WorktreeBaseHead = ""
 	session.WorktreeError = ""

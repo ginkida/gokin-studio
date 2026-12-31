@@ -11,14 +11,13 @@ func newCommand(workDir string, args ...string) *exec.Cmd {
 }
 
 func newCommandContext(ctx context.Context, workDir string, args ...string) *exec.Cmd {
-	safeArgs := []string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-	}
-	safeArgs = append(safeArgs, args...)
+	safeArgs, err := SafeArgs(ctx, workDir, args...)
 	cmd := exec.CommandContext(ctx, "git", safeArgs...)
 	cmd.Dir = workDir
 	// Inert for every non-WSL directory, which is every directory off Windows.
 	wsl.ApplyGit(cmd, workDir, append([]string{"git"}, safeArgs...))
+	if err != nil {
+		cmd.Err = err // surfaces when the command starts, so nothing runs
+	}
 	return cmd
 }

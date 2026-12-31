@@ -82,8 +82,11 @@ type ChatSession struct {
 
 	// Git sessions created after worktree isolation was enabled keep their own
 	// checkout and branch. Runtime objects are rebuilt lazily after restart.
-	WorktreePath     string
-	WorktreeWorkDir  string
+	WorktreePath    string
+	WorktreeWorkDir string
+	// WorktreeGitDir is the metadata directory inside the project repository that
+	// the checkout's .git file must keep pointing at.
+	WorktreeGitDir   string
 	WorktreeBranch   string
 	WorktreeBaseHead string
 	WorktreeError    string

@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ginkida/gokin-studio/internal/engine/git"
 	"github.com/ginkida/gokin-studio/internal/engine/wsl"
 )
 
@@ -481,10 +482,19 @@ func (s *Studio) runGH(ctx context.Context, dir string, args ...string) ([]byte,
 		}
 		return output, err
 	}
+	// gh runs git itself, in a checkout whose config may name programs.
+	inject, err := git.SafeEnv(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	inject["GH_PROMPT_DISABLED"], inject["PAGER"], inject["NO_COLOR"] = "1", "cat", "1"
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = gitWaitDelay
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "PAGER=cat", "NO_COLOR=1")
+	cmd.Env = os.Environ()
+	for name, value := range inject {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
 	// A WSL project's checkout is inside the distro, so host gh would read the
 	// repo over the 9P share while authenticating as the Windows user — likely a
 	// different `gh auth` identity than the one sitting next to the repo.
@@ -493,7 +503,7 @@ func (s *Studio) runGH(ctx context.Context, dir string, args ...string) ([]byte,
 	// directory for the wsl.exe process; the distro-side directory travels in
 	// the plan. Assigning cmd.Dir afterwards would restore the illegal value.
 	//
-	// The three settings above must be repeated as an injection rather than
+	// The settings above must be repeated as an injection rather than
 	// relied on from cmd.Env: ApplyExec REPLACES cmd.Env with the host
 	// environment plus its overlay, because wsl.exe needs a real Windows
 	// environment to start, and the overlay is the only thing WSLENV carries
@@ -502,15 +512,11 @@ func (s *Studio) runGH(ctx context.Context, dir string, args ...string) ([]byte,
 	//
 	// Off Windows DetectFor yields a host target and ApplyExec is a no-op, so
 	// nothing above changes.
-	wsl.ApplyExec(cmd, wsl.DetectFor(dir), append([]string{"gh"}, args...), map[string]string{
-		"GH_PROMPT_DISABLED": "1",
-		"PAGER":              "cat",
-		"NO_COLOR":           "1",
-	})
+	wsl.ApplyExec(cmd, wsl.DetectFor(dir), append([]string{"gh"}, args...), inject)
 	output := &cappedCommandOutput{limit: pullRequestOutputMaxBytes}
 	cmd.Stdout = output
 	cmd.Stderr = output
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return output.data, ctx.Err()
 	}
