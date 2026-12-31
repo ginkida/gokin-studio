@@ -10,7 +10,7 @@ cd gokin-studio
 wails dev          # hot-reload dev (Go + React)
 ```
 
-Prerequisites: Go 1.25+, Node 18+, [Wails v2 CLI](https://wails.io/docs/gettingstarted/installation).
+Prerequisites: Go 1.26+, Node 18+, [Wails v2 CLI](https://wails.io/docs/gettingstarted/installation).
 
 ## Running tests
 
