@@ -68,7 +68,7 @@ jobs:
       # can resolve `../wailsjs/go/studio/Studio` imports from App.tsx.
       - name: Install Wails CLI + generate bindings
         run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
           # main.go has //go:embed all:frontend/dist — wails generate
           # parses the binary spec which fails if the dir is empty. Plant
           # a stub so the embed resolves; the real `npm run build` later
@@ -123,7 +123,7 @@ jobs:
       # imports `../wailsjs/go/studio/Studio`.
       - name: Install Wails CLI + generate bindings
         run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
           # main.go has //go:embed all:frontend/dist — wails generate
           # parses the binary spec which fails if the dir is empty. Plant
           # a stub so the embed resolves; the real `npm run build` later
