@@ -556,15 +556,13 @@ func previewHostHandler(host string, next http.Handler) http.Handler {
 // frame counts as another site, so its first request could not pass otherwise.
 func previewAccessHandler(host, token string, next http.Handler) http.Handler {
 	return previewHostHandler(host, http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		query := request.URL.Query()
-		if candidate := query.Get(previewQueryToken); candidate != "" {
+		if candidate, query := takePreviewToken(request.URL.RawQuery); candidate != "" {
 			if subtle.ConstantTimeCompare([]byte(candidate), []byte(token)) != 1 {
 				http.Error(response, "This preview address has expired", http.StatusForbidden)
 				return
 			}
-			query.Del(previewQueryToken)
 			request = request.Clone(context.WithValue(request.Context(), previewAccessKey{}, true))
-			request.URL.RawQuery = query.Encode()
+			request.URL.RawQuery = query
 			next.ServeHTTP(response, request)
 			return
 		}
@@ -584,9 +582,22 @@ func previewAccessHandler(host, token string, next http.Handler) http.Handler {
 	}))
 }
 
+// takePreviewToken leaves the rest of the query as the application wrote it.
+func takePreviewToken(rawQuery string) (token, rest string) {
+	var kept []string
+	for _, part := range strings.Split(rawQuery, "&") {
+		if value, found := strings.CutPrefix(part, previewQueryToken+"="); found {
+			token = value
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return token, strings.Join(kept, "&")
+}
+
 // keepPreviewAccess passes the token on when the opened address redirects: to
 // the browser the next request still comes from the site that opened it.
-func keepPreviewAccess(response *http.Response, token string) {
+func keepPreviewAccess(response *http.Response, host, token string) {
 	if response.Request == nil || response.Request.Context().Value(previewAccessKey{}) == nil {
 		return
 	}
@@ -594,12 +605,13 @@ func keepPreviewAccess(response *http.Response, token string) {
 		return
 	}
 	location, err := url.Parse(response.Header.Get("Location"))
-	if err != nil || location.String() == "" || location.Scheme != "" || location.Host != "" {
+	if err != nil || location.String() == "" || (location.Scheme != "" && location.Scheme != "http") || (location.Host != "" && location.Host != host) {
 		return
 	}
-	query := location.Query()
-	query.Set(previewQueryToken, token)
-	location.RawQuery = query.Encode()
+	if location.RawQuery != "" {
+		location.RawQuery += "&"
+	}
+	location.RawQuery += previewQueryToken + "=" + token
 	response.Header.Set("Location", location.String())
 }
 
@@ -613,6 +625,12 @@ func startPreviewBridgeProxy(run *previewServerRun) error {
 		return fmt.Errorf("create preview access token: %w", err)
 	}
 	run.accessToken = accessToken
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	host := "127.0.0.1:" + strconv.Itoa(port)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	originalDirector := proxy.Director
 	proxy.Director = func(request *http.Request) {
@@ -632,7 +650,7 @@ func startPreviewBridgeProxy(run *previewServerRun) error {
 		}
 	}
 	proxy.ModifyResponse = func(response *http.Response) error {
-		keepPreviewAccess(response, accessToken)
+		keepPreviewAccess(response, host, accessToken)
 		if run.profile != nil {
 			upstreamCookies := response.Cookies()
 			if err := run.profile.mergeCookies(upstreamCookies); err != nil {
@@ -692,12 +710,6 @@ func startPreviewBridgeProxy(run *previewServerRun) error {
 		}
 		return nil
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	host := "127.0.0.1:" + strconv.Itoa(port)
 	handler := previewAccessHandler(host, accessToken, proxy)
 	if run.staticAccessToken != "" {
 		handler = previewHostHandler(host, staticPreviewAccessHandler(run.staticAccessToken, proxy))

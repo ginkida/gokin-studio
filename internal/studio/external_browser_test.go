@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -377,6 +378,15 @@ func TestExternalBrowserLeavesNoForeignAddressInLinks(t *testing.T) {
 		if strings.Contains(string(page), "192.168.1.1") {
 			t.Errorf("%s: address survived: %s", name, page)
 		}
+	}
+	both, _ := run.rewriteHTML([]byte(`<svg><a xlink:href="https://old.example/" href="https://new.example/">x</a></svg>`), base)
+	if !strings.Contains(string(both), `data-gokin-href="https://new.example/"`) || strings.Count(string(both), "data-gokin-href=") != 1 {
+		t.Errorf("wrong link target: %s", both)
+	}
+	recorder := httptest.NewRecorder()
+	run.writeNavigationPage(recorder, `https://new.example/?a="><b>`)
+	if body := recorder.Body.String(); !strings.Contains(body, `<code>https://new.example/?a=&#34;&gt;&lt;b&gt;</code>`) {
+		t.Errorf("approval page does not name the address without its script: %s", body)
 	}
 	page, _ := run.rewriteHTML([]byte(`<svg><a href="/next"><animate attributeName="opacity" to="0"/></a></svg>`), base)
 	if !strings.Contains(string(page), `href="/next"`) || !strings.Contains(string(page), `to="0"`) {

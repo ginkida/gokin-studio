@@ -230,13 +230,24 @@ func TestRemovePreviewSessionProfilesUsesExactProjectSessionPrefix(t *testing.T)
 
 func TestPreviewProxyAnswersOnlyThePreview(t *testing.T) {
 	_ = withTempHistoryDir(t)
-	var reached, query string
+	var reached, query, own string
 	target := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		reached, query = request.Header.Get("Cookie"), request.URL.RawQuery
 		switch request.URL.Path {
 		case "/relative":
 			response.Header().Set("Location", "/login?next=%2F")
 			response.WriteHeader(http.StatusFound)
+		case "/own":
+			response.Header().Set("Location", "http://"+strings.TrimPrefix(own, "http://")+"/search?filter=red;blue&sort=name")
+			response.WriteHeader(http.StatusFound)
+		case "/live":
+			connection, buffer, err := response.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer connection.Close()
+			_, _ = buffer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nhot")
+			_ = buffer.Flush()
 		case "/absolute":
 			response.Header().Set("Location", "https://id.example/authorize")
 			response.WriteHeader(http.StatusFound)
@@ -273,7 +284,7 @@ func TestPreviewProxyAnswersOnlyThePreview(t *testing.T) {
 		_ = response.Body.Close()
 		return response
 	}
-	own := run.proxyURL
+	own = run.proxyURL
 	port := own[strings.LastIndex(own, ":"):]
 	withToken := own + "/relative?a=1&" + previewQueryToken + "=" + run.accessToken
 	for name, refused := range map[string]func() *http.Response{
@@ -316,6 +327,30 @@ func TestPreviewProxyAnswersOnlyThePreview(t *testing.T) {
 	}
 	if response := send("GET", next.String(), "", fromStudio); response.StatusCode != http.StatusOK || query != "next=%2F" {
 		t.Errorf("redirect of the application: %s gave %d, forwarded %q", next, response.StatusCode, query)
+	}
+	response = send("GET", own+"/own?"+previewQueryToken+"="+run.accessToken, "", fromStudio)
+	if response := send("GET", response.Header.Get("Location"), "", fromStudio); response.StatusCode != http.StatusOK || query != "filter=red;blue&sort=name" {
+		t.Errorf("redirect naming the proxy: %d, forwarded %q", response.StatusCode, query)
+	}
+	for origin, want := range map[string]int{own: http.StatusSwitchingProtocols, "https://attacker.example": http.StatusForbidden} {
+		request, _ := http.NewRequest(http.MethodGet, own+"/live", nil)
+		request.Header.Set("Connection", "Upgrade")
+		request.Header.Set("Upgrade", "websocket")
+		request.Header.Set("Origin", origin)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != want {
+			t.Errorf("live update channel from %s: %d, want %d", origin, response.StatusCode, want)
+		}
+		if want == http.StatusSwitchingProtocols {
+			message := make([]byte, 3)
+			if _, err := io.ReadFull(response.Body, message); err != nil || string(message) != "hot" {
+				t.Errorf("live update did not arrive: %q, %v", message, err)
+			}
+		}
+		_ = response.Body.Close()
 	}
 	response = send("GET", own+"/absolute?"+previewQueryToken+"="+run.accessToken, "", fromStudio)
 	if location := response.Header.Get("Location"); location != "https://id.example/authorize" {

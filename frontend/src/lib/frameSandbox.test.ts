@@ -24,9 +24,6 @@ test('every iframe takes its script permission from frameSandbox', () => {
     const source = readFileSync(new URL(name, components), 'utf8')
     for (const [frame] of source.matchAll(/<iframe\b[\s\S]*?\/>/g)) {
       frames++
-      // The external browser serves pages with a nonce-only script policy on
-      // these platforms, so page scripts never run there.
-      if (frame.includes('externalFrameRef')) continue
       assert.match(frame, /sandbox=\{frameSandbox\(/, name)
     }
   }

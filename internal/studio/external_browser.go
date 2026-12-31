@@ -920,6 +920,7 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 				head = node
 			}
 			filtered := make([]html.Attribute, 0, len(node.Attr)+1)
+			linkTarget := ""
 			for _, attr := range node.Attr {
 				key := strings.ToLower(attr.Key)
 				if (!activeScripts && strings.HasPrefix(key, "on")) || key == "srcdoc" {
@@ -942,8 +943,9 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 						original := attr.Val
 						attr.Val = run.rewriteURL(original, base)
 						if navigation && strings.HasPrefix(attr.Val, externalBrowserResourcePath+"?") {
-							if target, err := base.Parse(strings.TrimSpace(original)); err == nil {
-								filtered = append(filtered, html.Attribute{Key: externalBrowserLinkAttribute, Val: target.String()})
+							// SVG links may carry href and xlink:href; href is the one followed.
+							if target, err := base.Parse(strings.TrimSpace(original)); err == nil && (linkTarget == "" || attr.Namespace == "") {
+								linkTarget = target.String()
 							}
 						}
 					}
@@ -963,6 +965,9 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 					attr.Val = "/"
 				}
 				filtered = append(filtered, attr)
+			}
+			if linkTarget != "" {
+				filtered = append(filtered, html.Attribute{Key: externalBrowserLinkAttribute, Val: linkTarget})
 			}
 			node.Attr = filtered
 			if name == "style" && node.FirstChild != nil && node.FirstChild.Type == html.TextNode {
@@ -1011,7 +1016,7 @@ func externalBrowserBridgeScript(tabID, token, upstreamOrigin string) string {
 const c=` + string(config) + `;
 const send=(type,p={})=>parent.postMessage({type,token:c.token,tabID:c.tabID,...p},"*");
 const publicURL=()=>c.origin+location.pathname+location.search+location.hash;
-const absolute=v=>{try{const u=new URL(v,c.origin+location.pathname);return u.origin===location.origin?new URL(c.origin+u.pathname+u.search+u.hash):u}catch{return null}};
+const absolute=v=>{try{const u=new URL(v,c.origin+location.pathname+location.search);return u.origin===location.origin?new URL(c.origin+u.pathname+u.search+u.hash):u}catch{return null}};
 const local=u=>location.origin+u.pathname+u.search+u.hash;
 const signed="` + externalBrowserResourcePath + `?";
 const intended=(el,value)=>value&&value.startsWith(signed)?el.getAttribute("` + externalBrowserLinkAttribute + `")||value:value;
@@ -1042,7 +1047,7 @@ report();
 
 func (run *externalBrowserRun) writeNavigationPage(writer http.ResponseWriter, target string) {
 	payload, _ := json.Marshal(target)
-	body := `<!doctype html><meta charset="utf-8"><title>Domain approval required</title><style>body{font:14px system-ui;padding:32px;color:#ddd;background:#171717}code{word-break:break-all}</style><h1>Domain approval required</h1><p>This page wants to navigate to <code></code>.</p><script nonce="` + stdhtml.EscapeString(run.bridgeToken) + `">const u=` + string(payload) + `;document.querySelector("code").textContent=u;parent.postMessage({type:"gokin-external-navigation",token:` + strconv.Quote(run.bridgeToken) + `,tabID:` + strconv.Quote(run.id) + `,url:u},"*")</script>`
+	body := `<!doctype html><meta charset="utf-8"><title>Domain approval required</title><style>body{font:14px system-ui;padding:32px;color:#ddd;background:#171717}code{word-break:break-all}</style><h1>Domain approval required</h1><p>This page wants to navigate to <code>` + stdhtml.EscapeString(target) + `</code>.</p><p>If Studio does not ask for approval, enter this address in the address bar.</p><script nonce="` + stdhtml.EscapeString(run.bridgeToken) + `">const u=` + string(payload) + `;parent.postMessage({type:"gokin-external-navigation",token:` + strconv.Quote(run.bridgeToken) + `,tabID:` + strconv.Quote(run.id) + `,url:u},"*")</script>`
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.Header().Set("Content-Security-Policy", externalBrowserCSP(run.bridgeToken, run.activeScripts))
 	writer.WriteHeader(http.StatusOK)
