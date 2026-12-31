@@ -64,9 +64,11 @@ func (sc *SandboxedCommand) applySandbox(_ string) error {
 	args := []string{
 		"--die-with-parent", "--new-session",
 		"--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
+		"--cap-drop", "ALL",
 		"--ro-bind", "/", "/",
-		"--tmpfs", home,
 	}
+	args = append(args, linuxSocketDirMounts(sc.config.AllowNetwork)...)
+	args = append(args, "--tmpfs", home)
 	if !sc.config.AllowNetwork {
 		args = append(args, "--unshare-net")
 	}
@@ -84,6 +86,11 @@ func (sc *SandboxedCommand) applySandbox(_ string) error {
 	args = append(args,
 		"--bind", sc.workDir, sc.workDir,
 		"--bind", sc.runtimeDir, sc.runtimeDir,
+	)
+	if pointer := gitPointerFile(sc.workDir); pointer != "" {
+		args = append(args, "--ro-bind", pointer, pointer)
+	}
+	args = append(args,
 		"--proc", "/proc", "--dev", "/dev",
 		"--chdir", sc.workDir,
 		sc.cmd.Path,
@@ -96,6 +103,29 @@ func (sc *SandboxedCommand) applySandbox(_ string) error {
 	sc.cmd = wrapped
 	sc.mode = status.Mode
 	return nil
+}
+
+// linuxSocketDirMounts hides the directories where services listen on Unix
+// sockets. A read-only mount does not stop a connection, and systemd, D-Bus or
+// Docker would run a command outside the sandbox. These mounts go before the
+// workspace ones, which may lie below /tmp.
+func linuxSocketDirMounts(allowNetwork bool) []string {
+	var args []string
+	for _, dir := range []string{
+		"/run", "/var/run", "/tmp", "/var/tmp",
+		"/var/snap/lxd", "/var/lib/lxd", "/var/lib/incus", // their groups are as good as root
+	} {
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() { // /var/run is usually a link to /run
+			args = append(args, "--tmpfs", dir)
+		}
+	}
+	if allowNetwork {
+		// systemd-resolved and NetworkManager keep resolv.conf below /run.
+		if target, err := filepath.EvalSymlinks("/etc/resolv.conf"); err == nil && pathWithinLinux(target, "/run") {
+			args = append(args, "--ro-bind", target, target)
+		}
+	}
+	return args
 }
 
 func pathWithinLinux(path, root string) bool {

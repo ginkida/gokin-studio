@@ -103,10 +103,22 @@ func darwinWorkspaceProfile(workDir, runtimeDir string, allowNetwork bool) (stri
 	profile.WriteString("(allow default)\n")
 	profile.WriteString("(deny appleevent-send)\n")
 	profile.WriteString("(deny mach-lookup (global-name \"com.apple.securityd\") (global-name \"com.apple.securityd.xpc\") (global-name \"com.apple.pboard\") (global-name-regex #\"^com\\\\.apple\\\\.(securityd|pboard)(\\\\.|$)\"))\n")
-	if !allowNetwork {
+	// LaunchServices and launchd start programs outside this profile.
+	profile.WriteString("(deny lsopen)\n")
+	profile.WriteString("(deny job-creation)\n")
+	// So does anything listening on a Unix socket on the user's behalf: Docker,
+	// tmux, ssh-agent. Only sockets the project itself creates stay reachable.
+	profile.WriteString("(deny network-outbound (remote unix-socket))\n")
+	profile.WriteString("(allow network-outbound (literal \"/private/var/run/syslog\"))\n")
+	for _, path := range uniqueCleanPaths([]string{workDir, runtimeDir}) {
+		fmt.Fprintf(&profile, "(allow network-outbound (remote unix-socket (subpath %s)))\n", sandboxSchemeString(path))
+	}
+	if allowNetwork {
+		// Host name lookups go through this socket.
+		profile.WriteString("(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n")
+	} else {
 		// Deny every IP socket, including loopback. Local test servers therefore
-		// need the same exact network grant as Internet/LAN access; Unix-domain
-		// IPC remains available because these rules match only IP endpoints.
+		// need the same exact network grant as Internet/LAN access.
 		profile.WriteString("(deny network-outbound (remote ip))\n")
 		profile.WriteString("(deny network-inbound (local ip))\n")
 	}
@@ -118,6 +130,11 @@ func darwinWorkspaceProfile(workDir, runtimeDir string, allowNetwork bool) (stri
 	}
 	for _, path := range uniqueCleanPaths([]string{workDir, runtimeDir, tempRoot}) {
 		fmt.Fprintf(&profile, "(allow file-write* (subpath %s))\n", sandboxSchemeString(path))
+	}
+	if pointer := gitPointerFile(workDir); pointer != "" {
+		fmt.Fprintf(&profile, "(deny file-write* (literal %s))\n", sandboxSchemeString(pointer))
+		// Otherwise a prepared directory could take the workspace's place.
+		fmt.Fprintf(&profile, "(deny file-write-unlink (literal %s))\n", sandboxSchemeString(workDir))
 	}
 	return profile.String(), nil
 }

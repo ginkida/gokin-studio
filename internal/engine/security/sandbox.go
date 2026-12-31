@@ -175,6 +175,17 @@ func workspaceSandboxRuntimeDir(workDir string) (string, error) {
 	return root, nil
 }
 
+// gitPointerFile returns the .git file of a linked worktree, or "" when workDir
+// has none. Commands inside the sandbox must not replace it: Studio's own Git
+// calls on the host would then follow configuration the command wrote.
+func gitPointerFile(workDir string) string {
+	pointer := filepath.Join(workDir, ".git")
+	if info, err := os.Lstat(pointer); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return pointer
+}
+
 // sandboxPATH returns a safe PATH that includes platform-specific directories.
 func sandboxPATH(workDir string) string {
 	paths := []string{
