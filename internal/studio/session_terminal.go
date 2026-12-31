@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ginkida/gokin-studio/internal/engine/security"
 )
 
 // sessionTerminalDirectory resolves a real directory beneath the exact chat
@@ -25,7 +27,7 @@ func sessionTerminalDirectory(s *Studio, projectID, sessionID, subPath string) (
 		return "", "", err
 	}
 	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
-		if strings.EqualFold(part, ".git") || strings.EqualFold(part, ".gokin") {
+		if security.IsGitDirName(part) || strings.EqualFold(part, ".gokin") {
 			return "", "", fmt.Errorf("opening a terminal in service metadata is not allowed")
 		}
 	}

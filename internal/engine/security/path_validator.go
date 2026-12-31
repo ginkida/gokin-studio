@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 )
 
 // PathValidator validates file paths to prevent directory traversal attacks.
@@ -344,19 +345,36 @@ func (v *PathValidator) checkSymlink(path string) error {
 	return nil
 }
 
+// IsGitDirName reports whether a path component names the .git entry on any
+// filesystem Studio may run on. macOS and Windows open .GIT as .git, HFS+ also
+// ignores zero-width characters, and Windows drops trailing dots and spaces and
+// answers to the short name git~1. EvalSymlinks normalizes none of this on macOS.
+func IsGitDirName(component string) bool {
+	component = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, component)
+	if stream := strings.IndexByte(component, ':'); stream >= 0 {
+		component = component[:stream] // NTFS stream: .git::$INDEX_ALLOCATION
+	}
+	component = strings.TrimRight(component, ". ")
+	return strings.EqualFold(component, ".git") || strings.EqualFold(component, "git~1")
+}
+
 // IsBlockedWritePath returns an error if the resolved path points to a location
 // that must never be written to by tools. The .git/ directory contains hooks,
 // config, and attributes that can execute arbitrary code on git operations.
 func IsBlockedWritePath(path string) error {
 	cleanPath := filepath.Clean(path)
-	sep := string(filepath.Separator)
-	gitComponent := sep + ".git" + sep
-	gitSuffix := sep + ".git"
 	// Block paths inside .git/ (hooks, config, attributes — all can execute code)
 	// and the .git entry itself (in worktrees it's a file with gitdir: redirect
 	// that can point to a directory with malicious hooks).
-	if strings.Contains(cleanPath, gitComponent) || strings.HasSuffix(cleanPath, gitSuffix) {
-		return fmt.Errorf("writing to .git/ directory is blocked for security reasons")
+	for component := range strings.SplitSeq(filepath.ToSlash(cleanPath), "/") {
+		if IsGitDirName(component) {
+			return fmt.Errorf("writing to .git/ directory is blocked for security reasons")
+		}
 	}
 	return nil
 }
