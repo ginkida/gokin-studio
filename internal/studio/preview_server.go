@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -103,6 +104,7 @@ type previewServerRun struct {
 	browserURL        string
 	targetURL         string
 	bridgeToken       string
+	accessToken       string
 	autoVerify        bool
 	profile           *previewSessionProfileState
 	staticPath        string
@@ -433,6 +435,7 @@ func previewBridgeScriptV3(encodedToken, encodedBootstrap string) string {
 	return `(function(){
 "use strict";
 const token=` + encodedToken + `,persistence=` + encodedBootstrap + `,issues=[];
+try{const u=new URL(location.href);if(u.searchParams.has("` + previewQueryToken + `")){u.searchParams.delete("` + previewQueryToken + `");history.replaceState(history.state,"",u)}}catch(_){}
 const captureStorage=()=>{const local={};try{for(let i=0;i<localStorage.length&&i<512;i++){const key=localStorage.key(i);if(key!==null)local[key]=String(localStorage.getItem(key)||"").slice(0,131072)}}catch(_){}return{localStorage:local,cookies:String(document.cookie||"").slice(0,65536)}};
 const postStorage=()=>{if(persistence.enabled)parent.postMessage({type:"gokin-preview-storage",token,payload:captureStorage()},"*")};
 let storageTimer=0;
@@ -530,11 +533,86 @@ func addPreviewBridgeNonce(policy, token string) string {
 	return strings.Join(parts, ";")
 }
 
+// The proxy adds the session the user signed in with to what it forwards, so it
+// answers only the preview itself, not whatever else can reach a loopback port.
+const previewQueryToken = "__gokin_preview_token"
+
+type previewAccessKey struct{}
+
+// previewHostHandler refuses a name that merely resolves to this address: a
+// page under such a name would be same-origin with the preview.
+func previewHostHandler(host string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.Host != host {
+			http.Error(response, "This address does not belong to the preview", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(response, request)
+	})
+}
+
+// previewAccessHandler lets in the preview's own requests, an address typed by
+// the user, and the address Studio opens, which carries the token. Studio's
+// frame counts as another site, so its first request could not pass otherwise.
+func previewAccessHandler(host, token string, next http.Handler) http.Handler {
+	return previewHostHandler(host, http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		query := request.URL.Query()
+		if candidate := query.Get(previewQueryToken); candidate != "" {
+			if subtle.ConstantTimeCompare([]byte(candidate), []byte(token)) != 1 {
+				http.Error(response, "This preview address has expired", http.StatusForbidden)
+				return
+			}
+			query.Del(previewQueryToken)
+			request = request.Clone(context.WithValue(request.Context(), previewAccessKey{}, true))
+			request.URL.RawQuery = query.Encode()
+			next.ServeHTTP(response, request)
+			return
+		}
+		allowed := false
+		switch request.Header.Get("Sec-Fetch-Site") {
+		case "same-origin", "none":
+			allowed = true
+		case "":
+			origin := request.Header.Get("Origin")
+			allowed = origin == "" || origin == "http://"+host
+		}
+		if !allowed {
+			http.Error(response, "Another site may not use the preview; open it from Studio", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(response, request)
+	}))
+}
+
+// keepPreviewAccess passes the token on when the opened address redirects: to
+// the browser the next request still comes from the site that opened it.
+func keepPreviewAccess(response *http.Response, token string) {
+	if response.Request == nil || response.Request.Context().Value(previewAccessKey{}) == nil {
+		return
+	}
+	if response.StatusCode < 300 || response.StatusCode >= 400 {
+		return
+	}
+	location, err := url.Parse(response.Header.Get("Location"))
+	if err != nil || location.String() == "" || location.Scheme != "" || location.Host != "" {
+		return
+	}
+	query := location.Query()
+	query.Set(previewQueryToken, token)
+	location.RawQuery = query.Encode()
+	response.Header.Set("Location", location.String())
+}
+
 func startPreviewBridgeProxy(run *previewServerRun) error {
 	target, err := url.Parse(run.targetURL)
 	if err != nil {
 		return fmt.Errorf("parse preview target: %w", err)
 	}
+	accessToken, err := newPreviewBridgeToken()
+	if err != nil {
+		return fmt.Errorf("create preview access token: %w", err)
+	}
+	run.accessToken = accessToken
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	originalDirector := proxy.Director
 	proxy.Director = func(request *http.Request) {
@@ -554,6 +632,7 @@ func startPreviewBridgeProxy(run *previewServerRun) error {
 		}
 	}
 	proxy.ModifyResponse = func(response *http.Response) error {
+		keepPreviewAccess(response, accessToken)
 		if run.profile != nil {
 			upstreamCookies := response.Cookies()
 			if err := run.profile.mergeCookies(upstreamCookies); err != nil {
@@ -617,14 +696,15 @@ func startPreviewBridgeProxy(run *previewServerRun) error {
 	if err != nil {
 		return err
 	}
-	handler := http.Handler(proxy)
+	port := listener.Addr().(*net.TCPAddr).Port
+	host := "127.0.0.1:" + strconv.Itoa(port)
+	handler := previewAccessHandler(host, accessToken, proxy)
 	if run.staticAccessToken != "" {
-		handler = staticPreviewAccessHandler(run.staticAccessToken, proxy)
+		handler = previewHostHandler(host, staticPreviewAccessHandler(run.staticAccessToken, proxy))
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	run.proxy = server
 	run.proxyURL = "http://" + listener.Addr().String()
-	port := listener.Addr().(*net.TCPAddr).Port
 	// Must be a loopback IP literal, not a "<token>.localhost" name. macOS App
 	// Transport Security exempts only bare `localhost` and loopback literals;
 	// it treats `<label>.localhost` as an ordinary qualified public domain and
@@ -633,7 +713,10 @@ func startPreviewBridgeProxy(run *previewServerRun) error {
 	// so an ATS exception alone would not help.) The per-run ephemeral port
 	// still gives every preview its own web origin, and the bridge remains
 	// bound by bridgeToken plus the staticAccessToken gate.
-	run.browserURL = "http://127.0.0.1:" + strconv.Itoa(port)
+	run.browserURL = "http://" + host
+	if run.staticAccessToken == "" {
+		run.browserURL += "/?" + previewQueryToken + "=" + accessToken
+	}
 	go func() { _ = server.Serve(listener) }()
 	return nil
 }

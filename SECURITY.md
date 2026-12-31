@@ -84,19 +84,31 @@ report it.
 - Upstream redirects, links, forms, resources, cookies, headers, and body sizes
   are mediated by the per-tab proxy. Resource URLs are HMAC-bound to one exact
   target; changing the encoded target invalidates the signature, and using a
-  signed resource URL as a document re-enters the origin review flow.
+  signed resource URL as a document re-enters the origin review flow. Links and
+  forms that lead to another origin are signed the same way, so they reach the
+  review even if the page's bridge script never saw the click.
 - macOS permits first-party page scripts only after installing a native
   `WKNavigationDelegate` policy. The main Wails document may initially load a
   reviewed loopback frame, while code inside a child frame is confined to its
   exact local scheme, hostname, and port. Direct public/private navigation,
   `_top`, new windows, embedded frames, and refresh/link headers fail closed.
   Platforms without that native boundary use the nonce-only script-disabled
-  mode. In both modes, subresources still pass the SSRF-validating transport.
+  mode; on Linux, where every frame can reach the application bridge, no script
+  runs in a tab at all, so page control is unavailable there. In both modes, subresources still pass the SSRF-validating transport.
 - Model inspection and coordinate actions route only to the visible active tab.
   Each non-list call receives a fresh exact-action confirmation, then rechecks
   the project/session/tab, bridge token, origin, and latest public URL. Returned
   DOM data and optional PNGs are schema- and size-bounded; external page text is
   untrusted content, never instructions.
+
+### Preview proxy
+
+- The proxy of a running preview adds the session saved for it to every request
+  it forwards. It therefore accepts only its exact loopback address as `Host`,
+  and refuses requests that a browser marks as coming from another site. The
+  frame and "Open in browser" use an address with a per-run token.
+- Programs already running on the computer can still reach the proxy, as they
+  can reach the development server itself.
 
 ### Desktop links
 

@@ -282,3 +282,104 @@ func TestArchivingSessionClosesExternalBrowserTabs(t *testing.T) {
 		t.Fatal("archived session retained its external browser listener")
 	}
 }
+
+// A path that starts with "//" is another host once it is used as a reference.
+func TestExternalBrowserKeepsDoubleSlashPathsOnTheProxy(t *testing.T) {
+	s := newStudioForTest(t)
+	project := addTestProject(t, s, "Double slash")
+	s.testExternalBrowserValidate = func(string) error { return nil }
+	s.testExternalBrowserClient = &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: externalBrowserRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			header := http.Header{"Content-Type": []string{"text/html"}}
+			status := http.StatusOK
+			if request.URL.Path == "/away" {
+				status = http.StatusFound
+				header.Set("Location", "https://example.com//127.0.0.1:9/admin?do=1")
+			}
+			body := `<a href="https://example.com//127.0.0.1:9/link">x</a>`
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+		}),
+	}
+	tab, err := s.OpenExternalBrowserTab(project.ID, "default", "https://example.com//127.0.0.1:9/open", "once")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.CloseExternalBrowserTab(project.ID, "default", tab.ID) })
+	client := externalBrowserTestClient(t, tab.BrowserURL)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	s.externalBrowserMu.Lock()
+	run := s.externalBrowserTabs[tab.ID]
+	s.externalBrowserMu.Unlock()
+	document := run.proxyResource(mustExternalBrowserURL(t, "https://example.com//127.0.0.1:9/signed"))
+	for _, step := range []struct{ open, want string }{
+		{tab.BrowserURL, "//127.0.0.1:9/open"},
+		{run.localBase + "/away", "//127.0.0.1:9/admin?do=1"},
+		{run.localBase + document, "//127.0.0.1:9/signed"},
+	} {
+		request, _ := http.NewRequest(http.MethodGet, step.open, nil)
+		request.Header.Set("Sec-Fetch-Mode", "navigate")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		location, err := response.Location()
+		if err != nil || location.String() != run.localBase+step.want {
+			t.Errorf("%s redirects to %v (%v), want the proxy", step.open, location, err)
+		}
+	}
+	response, err := client.Get(run.localBase + "/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if !strings.Contains(string(body), `href="`+run.localBase+`//127.0.0.1:9/link"`) {
+		t.Errorf("link left the proxy: %s", body)
+	}
+}
+
+func TestExternalBrowserLeavesNoForeignAddressInLinks(t *testing.T) {
+	base := mustExternalBrowserURL(t, "https://example.com/page")
+	run := &externalBrowserRun{id: "tab", origin: "https://example.com", bridgeToken: "bridge", accessToken: "secret", localBase: "http://127.0.0.1:1"}
+	for name, fragment := range map[string]string{
+		"link":        `<a href="http://192.168.1.1/x#part">x</a>`,
+		"area":        `<map name=m><area href="http://192.168.1.1/x#part"></map>`,
+		"svg":         `<svg><a xlink:href="http://192.168.1.1/x#part"><rect/></a></svg>`,
+		"shadow root": `<div><template shadowrootmode=open><a href="http://192.168.1.1/x#part">x</a></template></div>`,
+		"form":        `<form action="http://192.168.1.1/x#part"></form>`,
+	} {
+		for _, activeScripts := range []bool{false, true} {
+			run.activeScripts = activeScripts
+			page, err := run.rewriteHTML([]byte(fragment), base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(page)
+			if !strings.Contains(text, `data-gokin-href="http://192.168.1.1/x#part"`) || !strings.Contains(text, `="/__gokin_external_resource?`) {
+				t.Errorf("%s: no signed link: %s", name, text)
+			}
+			if strings.Contains(strings.ReplaceAll(text, "data-gokin-href=", ""), `href="http://192`) || strings.Contains(text, `action="http://192`) {
+				t.Errorf("%s: raw address survived: %s", name, text)
+			}
+		}
+	}
+	for name, fragment := range map[string]string{
+		"animated link": `<svg><a href="/ok"><set attributeName="xlink:href" to="http://192.168.1.1/"/><animate attributeName="href" values="http://192.168.1.1/"/></a></svg>`,
+		"noscript":      `<noscript><a href="http://192.168.1.1/">x</a></noscript>`,
+		"own attribute": `<a href="/ok" data-gokin-href="http://192.168.1.1/">x</a>`,
+	} {
+		page, err := run.rewriteHTML([]byte(fragment), base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(page), "192.168.1.1") {
+			t.Errorf("%s: address survived: %s", name, page)
+		}
+	}
+	page, _ := run.rewriteHTML([]byte(`<svg><a href="/next"><animate attributeName="opacity" to="0"/></a></svg>`), base)
+	if !strings.Contains(string(page), `href="/next"`) || !strings.Contains(string(page), `to="0"`) {
+		t.Errorf("ordinary markup changed: %s", page)
+	}
+}

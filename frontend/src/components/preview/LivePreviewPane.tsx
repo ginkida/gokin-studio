@@ -658,6 +658,7 @@ export function LivePreviewPane({ projectId, sessionId, onClose, workspaceMode =
   }, [activeExternalTab, projectId, requestExternalNavigation, sessionId])
 
   const runExternalAgentCommand = useCallback(async (requestID: string, args: Record<string, unknown>) => {
+    if (!embeddedScriptsAllowed()) throw new Error('Page control is off in Studio on this platform. Read the page another way or ask the user.')
     const target = externalFrameRef.current?.contentWindow
     const token = activeExternalTab?.bridgeToken
     if (!target || !token || !activeExternalTab || !externalFrameLoaded) throw new Error('Keep the active external Browser tab visible until this action finishes.')
@@ -1415,6 +1416,7 @@ export function LivePreviewPane({ projectId, sessionId, onClose, workspaceMode =
       {!browserMode && (staticPath
         ? <div className="live-preview-notice static"><FileCode2 size={12} /><span>Read-only static preview from this chat worktree · local assets allowed · external network blocked.</span></div>
         : config?.source === 'detected' && <div className="live-preview-notice"><AlertTriangle size={12} /><span>Detected from package.json · default port 3000. Save a configuration to customize it.</span></div>)}
+      {browserMode && activeExternalTab && !embeddedScriptsAllowed() && <div className="live-preview-notice"><AlertTriangle size={12} /><span>Browser tabs are read-only on this platform: page control is off, and a link to another domain has to be entered in the address bar.</span></div>}
       {!browserMode && running && !embeddedScriptsAllowed() && <div className="live-preview-notice"><AlertTriangle size={12} /><span>Page scripts and inspection are off inside Studio on this platform. Use Open in browser to run the page.</span></div>}
       {!browserMode && selectingElement && <div className="live-preview-selection-notice" role="status"><Crosshair size={12} /><span>Click an element in the preview · Esc cancels · the page click will not run.</span></div>}
       {!browserMode && (busy || persistenceBusy) && <div className="live-preview-notice action" role="status" aria-live="polite">
@@ -1442,7 +1444,7 @@ export function LivePreviewPane({ projectId, sessionId, onClose, workspaceMode =
         {browserMode ? (activeExternalTab && externalFrameURL ? (
           <div className="live-preview-frame-shell external-browser-frame">
             {!externalFrameLoaded && <div className="live-preview-frame-loading"><Loader2 size={18} className="spin" /> Loading isolated page…</div>}
-            <iframe ref={externalFrameRef} key={externalFrameURL} src={externalFrameURL} title={`Browser: ${activeExternalTab.title || activeExternalTab.origin}`} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerPolicy="no-referrer" onLoad={() => setExternalFrameLoaded(true)} />
+            <iframe ref={externalFrameRef} key={externalFrameURL} src={externalFrameURL} title={`Browser: ${activeExternalTab.title || activeExternalTab.origin}`} sandbox={frameSandbox('allow-scripts allow-same-origin allow-forms allow-modals allow-downloads')} referrerPolicy="no-referrer" onLoad={() => setExternalFrameLoaded(true)} />
           </div>
         ) : (
           <div className="live-preview-empty external-browser-empty"><Globe2 size={27} /><strong>Browse a public site</strong><span>Enter an http(s) address above. Each domain is reviewed before it opens, and private or local network addresses are blocked.</span></div>

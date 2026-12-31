@@ -227,3 +227,98 @@ func TestRemovePreviewSessionProfilesUsesExactProjectSessionPrefix(t *testing.T)
 		t.Fatalf("similarly prefixed project was removed: %v", err)
 	}
 }
+
+func TestPreviewProxyAnswersOnlyThePreview(t *testing.T) {
+	_ = withTempHistoryDir(t)
+	var reached, query string
+	target := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		reached, query = request.Header.Get("Cookie"), request.URL.RawQuery
+		switch request.URL.Path {
+		case "/relative":
+			response.Header().Set("Location", "/login?next=%2F")
+			response.WriteHeader(http.StatusFound)
+		case "/absolute":
+			response.Header().Set("Location", "https://id.example/authorize")
+			response.WriteHeader(http.StatusFound)
+		}
+	}))
+	defer target.Close()
+	profile, err := loadPreviewSessionProfile("project", "chat", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.mergeCookies([]*http.Cookie{{Name: "session", Value: "mine", Path: "/"}}); err != nil {
+		t.Fatal(err)
+	}
+	run := &previewServerRun{targetURL: target.URL, bridgeToken: "AbCdEfGhIjKlMnOpQrStUvWx", profile: profile}
+	if err := startPreviewBridgeProxy(run); err != nil {
+		t.Fatal(err)
+	}
+	defer run.proxy.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	send := func(method, address, host string, headers map[string]string) *http.Response {
+		t.Helper()
+		reached, query = "", ""
+		request, _ := http.NewRequest(method, address, nil)
+		if host != "" {
+			request.Host = host
+		}
+		for key, value := range headers {
+			request.Header.Set(key, value)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response
+	}
+	own := run.proxyURL
+	port := own[strings.LastIndex(own, ":"):]
+	withToken := own + "/relative?a=1&" + previewQueryToken + "=" + run.accessToken
+	for name, refused := range map[string]func() *http.Response{
+		"rebound name":           func() *http.Response { return send("GET", own, "attacker.example"+port, nil) },
+		"rebound name and token": func() *http.Response { return send("GET", withToken, "attacker.example"+port, nil) },
+		"form of another site": func() *http.Response {
+			return send("POST", own, "", map[string]string{"Origin": "https://attacker.example"})
+		},
+		"opaque origin": func() *http.Response { return send("POST", own, "", map[string]string{"Origin": "null"}) },
+		"link of another site": func() *http.Response {
+			return send("GET", own, "", map[string]string{"Sec-Fetch-Site": "cross-site"})
+		},
+		"other local port": func() *http.Response { return send("GET", own, "", map[string]string{"Sec-Fetch-Site": "same-site"}) },
+		"wrong token":      func() *http.Response { return send("GET", own+"/?"+previewQueryToken+"=wrong", "", nil) },
+	} {
+		response := refused()
+		if response.StatusCode != http.StatusForbidden || reached != "" || len(response.Header.Values("Set-Cookie")) != 0 {
+			t.Errorf("%s: %d, forwarded cookie %q, %v", name, response.StatusCode, reached, response.Header)
+		}
+	}
+	for name, headers := range map[string]map[string]string{
+		"own page":         {"Sec-Fetch-Site": "same-origin", "Origin": own},
+		"private referrer": {"Sec-Fetch-Site": "same-origin", "Origin": "null"},
+		"typed":            {"Sec-Fetch-Site": "none"},
+		"older browser":    {"Origin": own},
+	} {
+		if response := send("POST", own, "", headers); response.StatusCode != http.StatusOK || reached != "session=mine" {
+			t.Errorf("%s: %d, forwarded cookie %q", name, response.StatusCode, reached)
+		}
+	}
+	// What Studio opens, from its own frame, and where the application sends it.
+	fromStudio := map[string]string{"Sec-Fetch-Site": "cross-site"}
+	if response := send("GET", run.browserURL+"&gokin_preview_revision=1", "", fromStudio); response.StatusCode != http.StatusOK || query != "gokin_preview_revision=1" {
+		t.Errorf("opened address: %d, forwarded query %q", response.StatusCode, query)
+	}
+	response := send("GET", withToken, "", fromStudio)
+	next, err := response.Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := send("GET", next.String(), "", fromStudio); response.StatusCode != http.StatusOK || query != "next=%2F" {
+		t.Errorf("redirect of the application: %s gave %d, forwarded %q", next, response.StatusCode, query)
+	}
+	response = send("GET", own+"/absolute?"+previewQueryToken+"="+run.accessToken, "", fromStudio)
+	if location := response.Header.Get("Location"); location != "https://id.example/authorize" {
+		t.Errorf("token or change in a foreign redirect: %q", location)
+	}
+}
