@@ -92,7 +92,7 @@ func (sc *SandboxedCommand) applySandbox(_ string) error {
 	}
 	args = append(args,
 		"--proc", "/proc", "--dev", "/dev",
-		"--chdir", sc.workDir,
+		"--chdir", sc.cmd.Dir,
 		sc.cmd.Path,
 	)
 	args = append(args, sc.cmd.Args[1:]...)

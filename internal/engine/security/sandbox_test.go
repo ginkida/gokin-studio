@@ -136,3 +136,35 @@ func pathIsWithin(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
+
+func TestSandboxStartsOnlyInsideTheWorkspace(t *testing.T) {
+	if status := DetectWorkspaceIsolation(); !status.Available {
+		t.Skip(status.Detail)
+	}
+	workspace, outside := t.TempDir(), t.TempDir()
+	sub := filepath.Join(workspace, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "go.mod"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(workspace, "link")); err != nil {
+		t.Fatal(err)
+	}
+	config := DefaultSandboxConfig()
+	for _, dir := range []string{outside, filepath.Join(workspace, "link"), filepath.Join(workspace, "..")} {
+		config.Dir = dir
+		if _, err := NewSandboxedCommand(t.Context(), workspace, "true", config); err == nil {
+			t.Errorf("a command may start in %s", dir)
+		}
+	}
+	config.Dir = sub
+	command, err := NewSandboxedCommand(t.Context(), workspace, `test "$(basename "$PWD")" = pkg && test -f ../go.mod`, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := command.Run(20 * time.Second); result.Error != nil || result.ExitCode != 0 {
+		t.Errorf("the project is not visible from its subdirectory: %+v", result)
+	}
+}
