@@ -26,6 +26,7 @@ import { BrowserOpenURL, EventsOn } from '../../../wailsjs/runtime/runtime'
 import { composeInChat, formatFileMention } from '../../lib/composeInChat'
 import { useConfirmDialog } from '../common/AppDialog'
 import { usePersistentPanelWidth } from '../../hooks/usePersistentPanelWidth'
+import { embeddedScriptsAllowed, frameSandbox } from '../../lib/frameSandbox'
 import { normalizePreviewElementSelection, previewElementDraft, type PreviewElementSelection } from '../../lib/previewSelection'
 
 interface PreviewConfiguration {
@@ -1414,6 +1415,7 @@ export function LivePreviewPane({ projectId, sessionId, onClose, workspaceMode =
       {!browserMode && (staticPath
         ? <div className="live-preview-notice static"><FileCode2 size={12} /><span>Read-only static preview from this chat worktree · local assets allowed · external network blocked.</span></div>
         : config?.source === 'detected' && <div className="live-preview-notice"><AlertTriangle size={12} /><span>Detected from package.json · default port 3000. Save a configuration to customize it.</span></div>)}
+      {!browserMode && running && !embeddedScriptsAllowed() && <div className="live-preview-notice"><AlertTriangle size={12} /><span>Page scripts and inspection are off inside Studio on this platform. Use Open in browser to run the page.</span></div>}
       {!browserMode && selectingElement && <div className="live-preview-selection-notice" role="status"><Crosshair size={12} /><span>Click an element in the preview · Esc cancels · the page click will not run.</span></div>}
       {!browserMode && (busy || persistenceBusy) && <div className="live-preview-notice action" role="status" aria-live="polite">
         <Loader2 size={12} className="spin" />
@@ -1458,7 +1460,7 @@ export function LivePreviewPane({ projectId, sessionId, onClose, workspaceMode =
               key={frameURL}
               src={frameURL}
               title={`Live preview: ${selected?.name}`}
-              sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads"
+              sandbox={frameSandbox('allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads')}
               referrerPolicy="no-referrer"
               onLoad={() => {
                 setFrameLoaded(true)

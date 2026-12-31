@@ -38,6 +38,7 @@ import { composeInChat, formatFileMention } from '../../lib/composeInChat'
 import { useConfirmDialog } from '../common/AppDialog'
 import { requestFileContextMenu } from './FileContextMenu'
 import { downloadBlob } from '../../lib/download'
+import { embeddedScriptsAllowed, frameSandbox } from '../../lib/frameSandbox'
 
 export type ArtifactDocument = {
   path: string
@@ -501,7 +502,9 @@ export function ArtifactPreview({
       {isWebPreview && !allowNetwork && (
         <div className="artifact-security-bar">
           <ShieldCheck size={11} />
-          Scripts run in an origin-isolated sandbox. Parent app, forms, popups, external assets, and API requests are blocked.
+          {embeddedScriptsAllowed()
+            ? 'Scripts run in an origin-isolated sandbox. Parent app, forms, popups, external assets, and API requests are blocked.'
+            : 'Scripts are off inside Studio on this platform. Forms, popups, external assets, and API requests are blocked.'}
         </div>
       )}
       {isWebPreview && allowNetwork && (
@@ -541,7 +544,7 @@ export function ArtifactPreview({
                 className="artifact-frame"
                 src={artifact.previewKind === 'pdf' ? pdfSource : undefined}
                 srcDoc={artifact.previewKind === 'pdf' ? undefined : srcDoc}
-                sandbox={artifact.previewKind === 'web' ? 'allow-scripts' : ''}
+                sandbox={frameSandbox(artifact.previewKind === 'web' ? 'allow-scripts' : '')}
                 referrerPolicy="no-referrer"
                 title={`Preview of ${artifact.name}`}
               />

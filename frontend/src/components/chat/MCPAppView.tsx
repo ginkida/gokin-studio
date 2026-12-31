@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AppWindow, Loader2, Maximize2, Minimize2, ShieldCheck } from 'lucide-react'
 import type { MCPAppPayload } from '../../stores/chatStore'
 import { CallMCPAppTool } from '../../../wailsjs/go/studio/Studio'
+import { embeddedScriptsAllowed, frameSandbox } from '../../lib/frameSandbox'
 
 const SAFE_ORIGIN = /^https:\/\/(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$/
 const SAFE_CONNECT_ORIGIN = /^(?:https|wss):\/\/(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$/
@@ -276,6 +277,9 @@ export function MCPAppView({ payload }: { payload: MCPAppPayload }) {
           <ShieldCheck size={10} />
           {externalOrigins > 0 ? `${externalOrigins} declared origins` : 'offline sandbox'}
         </span>
+        {!embeddedScriptsAllowed() && (
+          <span className="mcp-app-network">Scripts are off on this platform</span>
+        )}
         {appCallStatus && (
           <span className="mcp-app-call-status" role="status" aria-live="polite">
             <Loader2 size={10} className="spin" />
@@ -297,7 +301,7 @@ export function MCPAppView({ payload }: { payload: MCPAppPayload }) {
         ref={iframeRef}
         className="mcp-app-frame"
         srcDoc={srcDoc}
-        sandbox="allow-scripts"
+        sandbox={frameSandbox('allow-scripts')}
         referrerPolicy="no-referrer"
         style={{ height: fullscreen ? 'calc(100vh - 86px)' : `${height}px` }}
         title={`MCP App ${payload.resourceURI}`}
