@@ -7,6 +7,7 @@ import {
 } from './ArtifactPreview'
 import { requestFileContextMenu } from './FileContextMenu'
 import { downloadBlob } from '../../lib/download'
+import { frameSandbox } from '../../lib/frameSandbox'
 
 function formatBytes(value: number) {
   if (value < 1024) return `${value} B`
@@ -203,7 +204,7 @@ export function InlineArtifactCard({
               className="inline-artifact-frame"
               src={artifact.previewKind === 'pdf' ? pdfSource : undefined}
               srcDoc={artifact.previewKind === 'pdf' ? undefined : srcDoc}
-              sandbox={artifact.previewKind === 'web' ? 'allow-scripts' : ''}
+              sandbox={frameSandbox(artifact.previewKind === 'web' ? 'allow-scripts' : '')}
               referrerPolicy="no-referrer"
               title={`Inline preview of ${artifact.name}`}
             />

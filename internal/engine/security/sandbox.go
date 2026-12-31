@@ -23,6 +23,10 @@ type SandboxConfig struct {
 	Enabled bool
 	// RootDir is the root directory for chroot (empty = use current workDir)
 	RootDir string
+	// Dir is where the command starts, inside workDir (empty = workDir). Only
+	// workDir is visible to the command, so a tool that needs files from above
+	// its directory, such as go.mod, must pass the project as workDir.
+	Dir string
 	// EnableSeccomp enables seccomp-bpf syscall filtering (Linux only)
 	EnableSeccomp bool
 	// ReadOnly makes the sandbox filesystem read-only
@@ -122,17 +126,29 @@ func newSandboxedCommand(
 		return nil, fmt.Errorf("workDir is not a directory: %s", absWorkDir)
 	}
 
+	startDir := realWorkDir
+	if config.Dir != "" {
+		startDir, err = filepath.EvalSymlinks(config.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("command directory does not exist: %s", config.Dir)
+		}
+		rel, relErr := filepath.Rel(realWorkDir, startDir)
+		if relErr != nil || !filepath.IsLocal(rel) {
+			return nil, fmt.Errorf("command directory is outside the workspace: %s", config.Dir)
+		}
+	}
+
 	runtimeDir, err := workspaceSandboxRuntimeDir(realWorkDir)
 	if err != nil {
 		return nil, err
 	}
 
 	cmd := exec.CommandContext(ctx, program, args...)
-	cmd.Dir = realWorkDir
+	cmd.Dir = startDir
 
 	// Never expose the real user HOME, XDG directories, language caches, or
 	// credential-bearing environment to project-controlled processes.
-	cmd.Env = safeEnvironment(realWorkDir, runtimeDir)
+	cmd.Env = safeEnvironment(startDir, runtimeDir)
 
 	sandboxed := &SandboxedCommand{
 		ctx:        ctx,
@@ -173,6 +189,17 @@ func workspaceSandboxRuntimeDir(workDir string) (string, error) {
 		}
 	}
 	return root, nil
+}
+
+// gitPointerFile returns the .git file of a linked worktree, or "" when workDir
+// has none. Commands inside the sandbox must not replace it: Studio's own Git
+// calls on the host would then follow configuration the command wrote.
+func gitPointerFile(workDir string) string {
+	pointer := filepath.Join(workDir, ".git")
+	if info, err := os.Lstat(pointer); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return pointer
 }
 
 // sandboxPATH returns a safe PATH that includes platform-specific directories.

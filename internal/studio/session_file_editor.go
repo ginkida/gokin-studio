@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ginkida/gokin-studio/internal/engine/security"
 )
 
 const sessionFileEditorMaxBytes = 2 << 20
@@ -44,7 +46,7 @@ func editableSessionPath(subPath string) (string, error) {
 		return "", fmt.Errorf("session file path is required")
 	}
 	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
-		if strings.EqualFold(part, ".git") || strings.EqualFold(part, ".gokin") {
+		if security.IsGitDirName(part) || strings.EqualFold(part, ".gokin") {
 			return "", fmt.Errorf("editing service metadata is not allowed")
 		}
 	}

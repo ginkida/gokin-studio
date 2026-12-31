@@ -4,7 +4,7 @@ Desktop IDE for running LLM coding agents against multiple project directories a
 
 Built with [Wails v2](https://wails.io) — Go backend + React/TypeScript frontend.
 
-**Status:** v2.1.3 · GLM/Kimi-only desktop runtime.
+**Status:** v2.2.0 · GLM/Kimi-only desktop runtime.
 
 The current Claude Desktop/Cowork comparison, including the deliberate
 local-vs-cloud boundary, is tracked in [docs/CLAUDE_DESKTOP_PARITY.md](docs/CLAUDE_DESKTOP_PARITY.md).
@@ -132,7 +132,7 @@ Both supported coding providers receive the full tool suite plus memory, plannin
 
 ### Prerequisites
 
-- [Go 1.25+](https://go.dev/dl/)
+- [Go 1.26+](https://go.dev/dl/)
 - [Node.js 18+](https://nodejs.org/)
 - [Wails CLI v2](https://wails.io/docs/gettingstarted/installation)
 

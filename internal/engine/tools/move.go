@@ -102,6 +102,13 @@ func (t *MoveTool) Execute(ctx context.Context, args map[string]any) (ToolResult
 	}
 	dest = validDest
 
+	// Moving .git out of the way makes its config an ordinary, writable file.
+	for _, path := range []string{source, dest} {
+		if err := security.IsBlockedWritePath(path); err != nil {
+			return NewErrorResult(err.Error()), nil
+		}
+	}
+
 	// Check source exists
 	srcInfo, err := os.Stat(source)
 	if err != nil {

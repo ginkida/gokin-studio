@@ -3,9 +3,11 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
+	"github.com/ginkida/gokin-studio/internal/engine/git"
 	"github.com/ginkida/gokin-studio/internal/engine/security"
 	"github.com/ginkida/gokin-studio/internal/engine/wsl"
 	"google.golang.org/genai"
@@ -37,8 +39,18 @@ func (t *GitPRTool) runGH(ctx context.Context, args ...string) ([]byte, error) {
 	// the distro-side directory travels in the plan instead. Restoring cmd.Dir
 	// afterwards would hand CreateProcess the illegal value again.
 	cmd.Dir = t.workDir
-	wsl.ApplyExec(cmd, wsl.DetectFor(t.workDir), append([]string{"gh"}, args...),
-		security.WorkspaceEnvironmentSnapshot())
+	// gh runs git itself, in a checkout whose config may name programs.
+	gitEnv, err := git.SafeEnv(ctx, t.workDir)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = os.Environ()
+	inject := security.WorkspaceEnvironmentSnapshot()
+	for name, value := range gitEnv {
+		cmd.Env = append(cmd.Env, name+"="+value)
+		inject[name] = value
+	}
+	wsl.ApplyExec(cmd, wsl.DetectFor(t.workDir), append([]string{"gh"}, args...), inject)
 	return cmd.CombinedOutput()
 }
 

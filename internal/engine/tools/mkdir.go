@@ -104,6 +104,10 @@ func (t *MkdirTool) Execute(ctx context.Context, args map[string]any) (ToolResul
 	}
 	path = validPath
 
+	if err := security.IsBlockedWritePath(path); err != nil {
+		return NewErrorResult(err.Error()), nil
+	}
+
 	// Parse mode
 	modeVal, err := strconv.ParseUint(modeStr, 8, 32)
 	if err != nil {

@@ -47,7 +47,7 @@ func TestDarwinWorkspaceProfileDeclaresWriteAndHomeBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(networked, "(deny network-outbound") || strings.Contains(networked, "(deny network-inbound") {
+	if strings.Contains(networked, "(deny network-outbound (remote ip))") || strings.Contains(networked, "(deny network-inbound") {
 		t.Fatalf("approved network profile still denies network:\n%s", networked)
 	}
 }
@@ -161,4 +161,113 @@ func firstNonLoopbackIPv4(t *testing.T) string {
 
 func shellQuoteForSandboxTest(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+}
+
+func runDarwinSandboxTestCommand(t *testing.T, workspace, command string) *SandboxResult {
+	t.Helper()
+	if status := DetectWorkspaceIsolation(); !status.Available {
+		t.Skip(status.Detail)
+	}
+	isolated, err := NewSandboxedCommand(t.Context(), workspace, command, DefaultSandboxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return isolated.Run(20 * time.Second)
+}
+
+// An application started through LaunchServices runs without the profile.
+func TestDarwinWorkspaceSandboxCannotLaunchApplications(t *testing.T) {
+	workspace := t.TempDir()
+	outside, err := os.MkdirTemp("/private/tmp", "gokin-sandbox-open-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(outside) })
+	marker := filepath.Join(outside, "ran")
+	contents := filepath.Join(workspace, "Escape.app", "Contents")
+	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>` +
+		`<key>CFBundleExecutable</key><string>escape</string>` +
+		`<key>CFBundleIdentifier</key><string>test.gokin.sandbox-escape</string>` +
+		`<key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>`
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n/usr/bin/touch " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(contents, "MacOS", "escape"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result := runDarwinSandboxTestCommand(t, workspace, "/usr/bin/open Escape.app")
+	if result.Error != nil {
+		t.Fatal(result.Error)
+	}
+	if result.ExitCode == 0 {
+		t.Error("open succeeded inside the sandbox")
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("the application ran outside the sandbox")
+		}
+	}
+}
+
+func TestDarwinWorkspaceSandboxReachesOnlyItsOwnUnixSockets(t *testing.T) {
+	workspace := t.TempDir()
+	outside, err := os.MkdirTemp("/private/tmp", "gokin-sandbox-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(outside) })
+	service := filepath.Join(outside, "s")
+	listener, err := net.Listen("unix", service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	result := runDarwinSandboxTestCommand(t, workspace, "/usr/bin/nc -w 2 -U "+service+" </dev/null")
+	if result.Error != nil || result.ExitCode == 0 {
+		t.Errorf("connected to a socket outside the workspace: %+v", result)
+	}
+	result = runDarwinSandboxTestCommand(t, workspace, strings.Join([]string{
+		"/usr/bin/nc -l -U own.sock </dev/null & server=$!",
+		"for i in 1 2 3 4 5 6 7 8 9 10; do [ -S own.sock ] && break; sleep 0.2; done",
+		"/usr/bin/nc -w 2 -U own.sock </dev/null; code=$?",
+		"kill $server 2>/dev/null; exit $code",
+	}, "\n"))
+	if result.Error != nil || result.ExitCode != 0 {
+		t.Errorf("the workspace's own socket is unreachable: %+v, stderr=%s", result, result.Stderr)
+	}
+}
+
+func TestDarwinWorkspaceSandboxProtectsWorktreePointer(t *testing.T) {
+	workspace := t.TempDir()
+	pointer := filepath.Join(workspace, ".git")
+	if err := os.WriteFile(pointer, []byte("gitdir: /original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := runDarwinSandboxTestCommand(t, workspace, strings.Join([]string{
+		"echo changed > .git",
+		"mv .git moved",
+		"rm -f .git",
+		"mkdir -p \"$TMPDIR/fake/.git\"",
+		"mv \"$PWD\" \"$TMPDIR/away\" && mv \"$TMPDIR/fake\" \"$PWD\"",
+		"echo fine > ordinary.txt",
+	}, "\n"))
+	if result.Error != nil || result.ExitCode != 0 {
+		t.Fatalf("ordinary write failed: %+v, stderr=%s", result, result.Stderr)
+	}
+	if data, err := os.ReadFile(pointer); err != nil || string(data) != "gitdir: /original\n" {
+		t.Fatalf(".git was replaced: %q, %v", data, err)
+	}
 }

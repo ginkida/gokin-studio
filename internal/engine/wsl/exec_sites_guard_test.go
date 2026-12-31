@@ -103,11 +103,9 @@ var unroutedExecSites = map[string]execDisposition{
 		"launches the host file manager and host GUI editors, which take the UNC path by design; " +
 			"a routed explorer.exe would run inside the distro and reach no desktop"),
 
-	"internal/engine/agent/workspace_isolation.go#prepareGitWorktree": hostOnly(
+	"internal/engine/agent/workspace_isolation.go#runGitCommandWithInput": hostOnly(
 		"internal/engine/agent is the unused standalone runner; studio runs its own loop " +
 			"in project.go and never reaches this code"),
-	"internal/engine/agent/workspace_isolation.go#runGitCommandWithInput": hostOnly(
-		"same unused package"),
 
 	// ---- real gaps, not yet routed ----
 	"internal/engine/hooks/manager.go#(*Manager).executeHook": notYetRouted(

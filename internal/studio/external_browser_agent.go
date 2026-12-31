@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -481,6 +482,10 @@ func externalBrowserApprovalDetails(tab ExternalBrowserTab, args map[string]any)
 func (p *Project) requestExternalBrowserAgentApproval(wailsCtx, toolCtx context.Context, args map[string]any) (bool, error) {
 	if p.testToolApproval != nil {
 		return p.testToolApproval(toolCtx, "external_browser")
+	}
+	// No script runs in a tab there, so asking would be for nothing.
+	if runtime.GOOS == "linux" {
+		return false, fmt.Errorf("page control is unavailable in Studio on Linux; read the page another way or ask the user")
 	}
 	if p.studio == nil {
 		return false, fmt.Errorf("external browser approval unavailable")

@@ -133,7 +133,8 @@ func (t *RunTestsTool) Execute(ctx context.Context, args map[string]any) (ToolRe
 	if isolation.Available {
 		config := security.DefaultSandboxConfig()
 		config.AllowNetwork = allowNetwork
-		isolated, sandboxErr := security.NewSandboxedCommandArgs(testCtx, workDir, cmdName, cmdArgs, config)
+		config.Dir = workDir
+		isolated, sandboxErr := security.NewSandboxedCommandArgs(testCtx, projectRoot, cmdName, cmdArgs, config)
 		if sandboxErr != nil {
 			return NewErrorResult("failed to create workspace sandbox for tests: " + sandboxErr.Error()), nil
 		}

@@ -25,12 +25,20 @@ func TestBackgroundTaskUsesWorkspaceSandboxWhenAvailable(t *testing.T) {
 	if err := os.Symlink(home, filepath.Join(workspace, "home-link")); err != nil {
 		t.Fatal(err)
 	}
-	external := filepath.Join("/private/tmp", fmt.Sprintf("gokin-background-escape-%d", time.Now().UnixNano()))
+	// Bubblewrap shows an empty home, so listing it proves nothing.
+	private, err := os.CreateTemp(home, ".gokin-sandbox-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = private.Close()
+	t.Cleanup(func() { _ = os.Remove(private.Name()) })
+	external := filepath.Join("/tmp", fmt.Sprintf("gokin-background-escape-%d", time.Now().UnixNano()))
 	t.Cleanup(func() { _ = os.Remove(external) })
 	command := strings.Join([]string{
 		"printf background-ok > background.txt",
-		"if ls home-link/ >/dev/null 2>&1; then exit 41; fi",
-		"if touch " + shellQuoteTaskTest(external) + " >/dev/null 2>&1; then exit 42; fi",
+		"if ls home-link/" + filepath.Base(private.Name()) + " >/dev/null 2>&1; then exit 41; fi",
+		// May succeed in the sandbox's own /tmp. It must not appear outside.
+		"touch " + shellQuoteTaskTest(external) + " >/dev/null 2>&1 || true",
 	}, "\n")
 
 	manager := NewManager(workspace)

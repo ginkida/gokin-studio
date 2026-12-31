@@ -621,7 +621,7 @@ func (run *externalBrowserRun) serveHTTP(writer http.ResponseWriter, request *ht
 		if encoded := query.Encode(); encoded != "" {
 			destination += "?" + encoded
 		}
-		http.Redirect(writer, request, destination, http.StatusSeeOther)
+		http.Redirect(writer, request, run.localBase+destination, http.StatusSeeOther)
 		return
 	}
 	cookie, err := request.Cookie("gokin_browser_access")
@@ -634,7 +634,7 @@ func (run *externalBrowserRun) serveHTTP(writer http.ResponseWriter, request *ht
 		http.Error(writer, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if request.URL.Path == "/__gokin_external_resource" && externalBrowserDocumentNavigation(request) {
+	if request.URL.Path == externalBrowserResourcePath && externalBrowserDocumentNavigation(request) {
 		_, targetOrigin, normalizeErr := normalizeExternalBrowserURL(upstream.String())
 		if normalizeErr != nil {
 			http.Error(writer, "Invalid resource navigation", http.StatusBadRequest)
@@ -644,7 +644,7 @@ func (run *externalBrowserRun) serveHTTP(writer http.ResponseWriter, request *ht
 			run.writeNavigationPage(writer, upstream.String())
 			return
 		}
-		http.Redirect(writer, request, run.localPath(upstream), http.StatusTemporaryRedirect)
+		http.Redirect(writer, request, run.localBase+run.localPath(upstream), http.StatusTemporaryRedirect)
 		return
 	}
 	if run.client == nil {
@@ -689,7 +689,7 @@ func (run *externalBrowserRun) serveHTTP(writer http.ResponseWriter, request *ht
 		if location, err := upstream.Parse(response.Header.Get("Location")); err == nil && location != nil {
 			locationURL, locationOrigin, normalizeErr := normalizeExternalBrowserURL(location.String())
 			if normalizeErr == nil && locationOrigin == run.origin {
-				localRedirect = run.localPath(locationURL)
+				localRedirect = run.localBase + run.localPath(locationURL)
 			} else if normalizeErr == nil {
 				run.writeNavigationPage(writer, locationURL.String())
 				return
@@ -740,7 +740,7 @@ func (run *externalBrowserRun) serveHTTP(writer http.ResponseWriter, request *ht
 }
 
 func (run *externalBrowserRun) upstreamURL(incoming *url.URL) (*url.URL, error) {
-	if incoming.Path == "/__gokin_external_resource" {
+	if incoming.Path == externalBrowserResourcePath {
 		encoded := incoming.Query().Get("u")
 		signature := incoming.Query().Get("s")
 		data, err := base64.RawURLEncoding.DecodeString(encoded)
@@ -802,6 +802,8 @@ func externalBrowserCSP(nonce string, activeScripts bool) string {
 	return "default-src 'self' data: blob:; base-uri 'self'; object-src 'none'; " + scriptPolicy + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; worker-src 'none'; form-action 'self'; navigate-to 'self'"
 }
 
+// localPath is only the path: one that starts with "//" names another host when
+// it is used as a reference, so redirects and links need localBase in front.
 func (run *externalBrowserRun) localPath(target *url.URL) string {
 	path := target.EscapedPath()
 	if path == "" {
@@ -816,6 +818,8 @@ func (run *externalBrowserRun) localPath(target *url.URL) string {
 	return path
 }
 
+const externalBrowserResourcePath = "/__gokin_external_resource"
+
 func (run *externalBrowserRun) proxyResource(target *url.URL) string {
 	copyTarget := *target
 	copyTarget.Fragment = ""
@@ -823,7 +827,7 @@ func (run *externalBrowserRun) proxyResource(target *url.URL) string {
 	query := url.Values{}
 	query.Set("u", base64.RawURLEncoding.EncodeToString([]byte(raw)))
 	query.Set("s", run.externalResourceSignature(raw))
-	return "/__gokin_external_resource?" + query.Encode()
+	return externalBrowserResourcePath + "?" + query.Encode()
 }
 
 func (run *externalBrowserRun) externalResourceSignature(raw string) string {
@@ -832,7 +836,7 @@ func (run *externalBrowserRun) externalResourceSignature(raw string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (run *externalBrowserRun) rewriteURL(raw string, base *url.URL, navigation bool) string {
+func (run *externalBrowserRun) rewriteURL(raw string, base *url.URL) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.HasPrefix(raw, "#") || strings.HasPrefix(strings.ToLower(raw), "data:") || strings.HasPrefix(strings.ToLower(raw), "blob:") || strings.HasPrefix(strings.ToLower(raw), "mailto:") || strings.HasPrefix(strings.ToLower(raw), "tel:") || strings.HasPrefix(strings.ToLower(raw), "javascript:") {
 		return raw
@@ -846,13 +850,20 @@ func (run *externalBrowserRun) rewriteURL(raw string, base *url.URL, navigation 
 		return raw
 	}
 	if origin == run.origin {
-		return run.localPath(target)
+		path := run.localPath(target)
+		if strings.HasPrefix(path, "//") {
+			return run.localBase + path
+		}
+		return path
 	}
-	if navigation {
-		return target.String()
-	}
+	// A link to another origin is signed too: opened as a document it leads to
+	// the approval page, whether or not the bridge script saw the click.
 	return run.proxyResource(target)
 }
+
+// externalBrowserLinkAttribute keeps the address a signed link stands for, for
+// the bridge script to ask about without leaving the page.
+const externalBrowserLinkAttribute = "data-gokin-href"
 
 var cssURLPattern = regexp.MustCompile(`(?i)url\(\s*(['"]?)([^)'"\s]+)['"]?\s*\)`)
 
@@ -862,7 +873,7 @@ func (run *externalBrowserRun) rewriteCSS(css string, base *url.URL) string {
 		if len(parts) != 3 {
 			return match
 		}
-		return "url(" + parts[1] + run.rewriteURL(parts[2], base, false) + parts[1] + ")"
+		return "url(" + parts[1] + run.rewriteURL(parts[2], base) + parts[1] + ")"
 	})
 }
 
@@ -891,10 +902,25 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 				node.Attr = []html.Attribute{{Key: "hidden", Val: ""}}
 				name = "span"
 			}
+			// Its content is plain text to a parser that runs scripts and markup to
+			// one that does not, so it would reach the page unchecked.
+			if name == "noscript" {
+				node.Data = "template"
+				node.Attr = nil
+				for node.FirstChild != nil {
+					node.RemoveChild(node.FirstChild)
+				}
+				return
+			}
+			// An SVG animation can give a link an address that was never rewritten.
+			if externalBrowserAnimatesLink(node) {
+				node.Attr = nil
+			}
 			if name == "head" {
 				head = node
 			}
-			filtered := node.Attr[:0]
+			filtered := make([]html.Attribute, 0, len(node.Attr)+1)
+			linkTarget := ""
 			for _, attr := range node.Attr {
 				key := strings.ToLower(attr.Key)
 				if (!activeScripts && strings.HasPrefix(key, "on")) || key == "srcdoc" {
@@ -903,18 +929,25 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 				if name == "meta" && key == "http-equiv" && strings.EqualFold(attr.Val, "refresh") {
 					continue
 				}
-				if key == "integrity" || key == "nonce" {
+				if key == "integrity" || key == "nonce" || key == externalBrowserLinkAttribute {
 					continue
 				}
 				if key == "style" {
 					attr.Val = run.rewriteCSS(attr.Val, base)
 				}
-				navigation := (name == "a" && (key == "href" || key == "ping")) || (name == "form" && key == "action") || (name == "area" && key == "href")
+				navigation := (name == "a" && key == "href") || (name == "form" && key == "action") || (name == "area" && key == "href")
 				if key == "href" || key == "src" || key == "action" || key == "poster" || key == "data" {
 					if !activeScripts && strings.HasPrefix(strings.ToLower(strings.TrimSpace(attr.Val)), "javascript:") {
 						attr.Val = "#"
 					} else {
-						attr.Val = run.rewriteURL(attr.Val, base, navigation)
+						original := attr.Val
+						attr.Val = run.rewriteURL(original, base)
+						if navigation && strings.HasPrefix(attr.Val, externalBrowserResourcePath+"?") {
+							// SVG links may carry href and xlink:href; href is the one followed.
+							if target, err := base.Parse(strings.TrimSpace(original)); err == nil && (linkTarget == "" || attr.Namespace == "") {
+								linkTarget = target.String()
+							}
+						}
 					}
 				}
 				if key == "srcset" {
@@ -922,7 +955,7 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 					for index, candidate := range candidates {
 						fields := strings.Fields(strings.TrimSpace(candidate))
 						if len(fields) > 0 {
-							fields[0] = run.rewriteURL(fields[0], base, false)
+							fields[0] = run.rewriteURL(fields[0], base)
 							candidates[index] = strings.Join(fields, " ")
 						}
 					}
@@ -932,6 +965,9 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 					attr.Val = "/"
 				}
 				filtered = append(filtered, attr)
+			}
+			if linkTarget != "" {
+				filtered = append(filtered, html.Attribute{Key: externalBrowserLinkAttribute, Val: linkTarget})
 			}
 			node.Attr = filtered
 			if name == "style" && node.FirstChild != nil && node.FirstChild.Type == html.TextNode {
@@ -960,21 +996,38 @@ func (run *externalBrowserRun) rewriteHTML(data []byte, base *url.URL) ([]byte, 
 	return output.Bytes(), nil
 }
 
+func externalBrowserAnimatesLink(node *html.Node) bool {
+	switch strings.ToLower(node.Data) {
+	case "animate", "set", "animatetransform", "animatemotion", "animatecolor":
+	default:
+		return false
+	}
+	for _, attr := range node.Attr {
+		if strings.EqualFold(attr.Key, "attributeName") && strings.HasSuffix(strings.ToLower(strings.TrimSpace(attr.Val)), "href") {
+			return true
+		}
+	}
+	return false
+}
+
 func externalBrowserBridgeScript(tabID, token, upstreamOrigin string) string {
 	config, _ := json.Marshal(map[string]string{"tabID": tabID, "token": token, "origin": upstreamOrigin})
 	return `(function(){
 const c=` + string(config) + `;
 const send=(type,p={})=>parent.postMessage({type,token:c.token,tabID:c.tabID,...p},"*");
 const publicURL=()=>c.origin+location.pathname+location.search+location.hash;
-const absolute=v=>{try{return new URL(v,c.origin+location.pathname)}catch{return null}};
-const local=u=>u.pathname+u.search+u.hash;
+const absolute=v=>{try{const u=new URL(v,c.origin+location.pathname+location.search);return u.origin===location.origin?new URL(c.origin+u.pathname+u.search+u.hash):u}catch{return null}};
+const local=u=>location.origin+u.pathname+u.search+u.hash;
+const signed="` + externalBrowserResourcePath + `?";
+const intended=(el,value)=>value&&value.startsWith(signed)?el.getAttribute("` + externalBrowserLinkAttribute + `")||value:value;
+const linkOf=e=>{for(const el of e.composedPath()){if(!(el instanceof Element)||!/^(a|area)$/i.test(el.localName))continue;const value=el.getAttribute("href")??el.getAttributeNS("http://www.w3.org/1999/xlink","href");if(value!==null)return intended(el,value)}return null};
 const issues=[];
 const issue=(kind,value)=>{let text="";try{text=typeof value==="string"?value:String(value&&value.message||value)}catch{text="Unknown page error"}issues.push({kind,text:text.slice(0,2000),time:Date.now()});if(issues.length>100)issues.shift()};
 addEventListener("error",e=>issue("error",e.error||e.message));
 addEventListener("unhandledrejection",e=>issue("unhandledrejection",e.reason));
 const nativeConsoleError=console.error.bind(console);console.error=(...values)=>{issue("console.error",values.map(value=>{try{return typeof value==="string"?value:JSON.stringify(value)}catch{return String(value)}}).join(" "));return nativeConsoleError(...values)};
-document.addEventListener("click",e=>{const a=e.target&&e.target.closest&&e.target.closest("a[href]");if(!a)return;const u=absolute(a.getAttribute("href"));if(!u||!/^https?:$/.test(u.protocol))return;e.preventDefault();if(u.origin===c.origin)location.href=local(u);else send("gokin-external-navigation",{url:u.href})},true);
-document.addEventListener("submit",e=>{const f=e.target;if(!f||!f.action)return;const u=absolute(f.action);if(u&&u.origin!==c.origin){e.preventDefault();send("gokin-external-navigation",{url:u.href})}},true);
+document.addEventListener("click",e=>{const value=linkOf(e);if(value===null)return;const u=absolute(value);if(!u||!/^https?:$/.test(u.protocol))return;e.preventDefault();if(u.origin===c.origin)location.href=local(u);else send("gokin-external-navigation",{url:u.href})},true);
+document.addEventListener("submit",e=>{const f=e.target;const value=f&&f.getAttribute&&f.getAttribute("action");if(!value)return;const u=absolute(intended(f,value));if(u&&u.origin!==c.origin){e.preventDefault();send("gokin-external-navigation",{url:u.href})}},true);
 window.open=v=>{const u=absolute(String(v||""));if(u){if(u.origin===c.origin)location.href=local(u);else send("gokin-external-navigation",{url:u.href})}return null};
 const nativeFetch=window.fetch;window.fetch=(input,init)=>{try{const raw=typeof input==="string"||input instanceof URL?String(input):input.url;const u=absolute(raw);if(u&&/^https?:$/.test(u.protocol)){if(u.origin!==c.origin)return Promise.reject(new TypeError("Cross-origin page fetch is blocked by the isolated Browser proxy"));const mapped=local(u);if(input instanceof Request)input=new Request(mapped,input);else input=mapped}}catch(error){return Promise.reject(error)}return nativeFetch.call(window,input,init)};
 const nativeXHROpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(method,raw,...rest){const u=absolute(String(raw));if(u&&/^https?:$/.test(u.protocol)){if(u.origin!==c.origin)throw new DOMException("Cross-origin page request is blocked by the isolated Browser proxy","SecurityError");raw=local(u)}return nativeXHROpen.call(this,method,raw,...rest)};
@@ -994,7 +1047,7 @@ report();
 
 func (run *externalBrowserRun) writeNavigationPage(writer http.ResponseWriter, target string) {
 	payload, _ := json.Marshal(target)
-	body := `<!doctype html><meta charset="utf-8"><title>Domain approval required</title><style>body{font:14px system-ui;padding:32px;color:#ddd;background:#171717}code{word-break:break-all}</style><h1>Domain approval required</h1><p>This page wants to navigate to <code></code>.</p><script nonce="` + stdhtml.EscapeString(run.bridgeToken) + `">const u=` + string(payload) + `;document.querySelector("code").textContent=u;parent.postMessage({type:"gokin-external-navigation",token:` + strconv.Quote(run.bridgeToken) + `,tabID:` + strconv.Quote(run.id) + `,url:u},"*")</script>`
+	body := `<!doctype html><meta charset="utf-8"><title>Domain approval required</title><style>body{font:14px system-ui;padding:32px;color:#ddd;background:#171717}code{word-break:break-all}</style><h1>Domain approval required</h1><p>This page wants to navigate to <code>` + stdhtml.EscapeString(target) + `</code>.</p><p>If Studio does not ask for approval, enter this address in the address bar.</p><script nonce="` + stdhtml.EscapeString(run.bridgeToken) + `">const u=` + string(payload) + `;parent.postMessage({type:"gokin-external-navigation",token:` + strconv.Quote(run.bridgeToken) + `,tabID:` + strconv.Quote(run.id) + `,url:u},"*")</script>`
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.Header().Set("Content-Security-Policy", externalBrowserCSP(run.bridgeToken, run.activeScripts))
 	writer.WriteHeader(http.StatusOK)

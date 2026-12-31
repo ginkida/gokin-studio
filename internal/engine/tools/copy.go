@@ -251,6 +251,11 @@ func (t *CopyTool) copyDirRecursive(src, dst string, depth int) ([]string, error
 			continue
 		}
 
+		// A nested repository could otherwise be merged over the project's own .git.
+		if err := security.IsBlockedWritePath(dstPath); err != nil {
+			return copiedPaths, err
+		}
+
 		if entry.IsDir() {
 			subPaths, err := t.copyDirRecursive(srcPath, dstPath, depth+1)
 			if err != nil {

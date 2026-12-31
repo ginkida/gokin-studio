@@ -407,6 +407,10 @@ func (t *BatchTool) executeRename(ctx context.Context, files []string, from, to 
 			result.Failed[path] = "path traversal detected: new path escapes original directory"
 			continue
 		}
+		if err := security.IsBlockedWritePath(newPath); err != nil {
+			result.Failed[path] = err.Error()
+			continue
+		}
 
 		if dryRun {
 			result.Succeeded = append(result.Succeeded, fmt.Sprintf("%s -> %s", path, newPath))

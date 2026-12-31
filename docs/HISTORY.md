@@ -7,6 +7,36 @@ verify against the code before relying on any specific file/function/flag name.
 
 ---
 
+## Release v2.2.0 (2027-01-01)
+
+Security release for the workspace sandbox, Git, browser tabs and previews.
+
+### Changes
+
+- Built with Go 1.26.12. Vulnerable modules updated.
+- File tools stay out of `.git` under every spelling.
+- The workspace sandbox on Linux and macOS is tighter.
+- Studio no longer runs programs named in a repository's own Git config.
+- `run_tests` works in a subdirectory of the project. The sandbox used to show
+  it only that directory, so `go.mod` above it could be hidden.
+- Browser tabs and previews stay behind their local proxy.
+
+### Behaviour changes
+
+- Project commands cannot use a socket in `/tmp`. Connect to a local database
+  through `localhost`.
+- Repository hooks do not run for commits made in Studio. A file whose filter
+  only the repository defines cannot be committed there.
+- On Linux, scripts are off in embedded frames and browser tabs, so page control
+  is unavailable there.
+
+### Testing
+
+Go tests on macOS and Linux, frontend tests on macOS. Not tested on Windows or
+in the real Linux window.
+
+---
+
 ## Release v2.1.3 (2026-08-25)
 
 Patch release. Three user-facing fixes, all of which bit non-Latin text

@@ -251,7 +251,7 @@ func NewProject(pc ProjectConfig) *Project {
 		sess := NewChatSession(name)
 		sess.ID = sid
 		sess.history = hist
-		loadSessionWorktree(pc.ID, sess)
+		loadSessionWorktree(pc.ID, pc.Directory, sess)
 		// Restore fork lineage so the UI can show "↳ source name" after a
 		// restart, not just within the session that did the fork.
 		sess.ParentID = LoadHistoryParent(historyKey)
@@ -280,7 +280,7 @@ func NewProject(pc ProjectConfig) *Project {
 			_ = SaveHistoryWithName(pc.ID+"_default", "Chat 1", legacy)
 			DeleteHistory(pc.ID)
 		}
-		loadSessionWorktree(pc.ID, defaultSession)
+		loadSessionWorktree(pc.ID, pc.Directory, defaultSession)
 		p.sessions["default"] = defaultSession
 	} else if legacy, _ := LoadHistory(pc.ID); len(legacy) > 0 && !defaultOnDisk {
 		// Legacy single-file history exists but no "default" session file.
@@ -293,7 +293,7 @@ func NewProject(pc ProjectConfig) *Project {
 		defaultSession.history = legacy
 		_ = SaveHistoryWithName(pc.ID+"_default", "Chat 1", legacy)
 		DeleteHistory(pc.ID)
-		loadSessionWorktree(pc.ID, defaultSession)
+		loadSessionWorktree(pc.ID, pc.Directory, defaultSession)
 		p.sessions["default"] = defaultSession
 	}
 
@@ -575,7 +575,7 @@ func (p *Project) registryForSession(session *ChatSession, provider string) (*to
 		return p.registry, p.Directory, nil
 	}
 	workDir := session.WorktreeWorkDir
-	if err := validateLoadedSessionWorktree(session.WorktreePath, workDir, session.WorktreeBranch); err != nil {
+	if err := validateLoadedSessionWorktree(session.WorktreePath, workDir, session.WorktreeGitDir, session.WorktreeBranch); err != nil {
 		session.WorktreeError = err.Error()
 		return nil, "", fmt.Errorf("isolated session worktree is unavailable: %w", err)
 	}

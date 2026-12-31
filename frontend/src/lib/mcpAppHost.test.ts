@@ -7,7 +7,7 @@ const host = readFileSync(new URL('../components/chat/MCPAppView.tsx', import.me
 test('MCP App iframe identity covers document content and its native permission boundary', () => {
   assert.match(host, /const iframeIdentityRef = useRef\(\{[\s\S]*srcDoc,[\s\S]*instanceID: payload\.instanceID,[\s\S]*resourceURI: payload\.resourceURI,[\s\S]*toolName: payload\.toolName/)
   assert.match(host, /iframeIdentity\.srcDoc !== srcDoc \|\|[\s\S]*iframeIdentity\.instanceID !== payload\.instanceID \|\|[\s\S]*iframeIdentity\.resourceURI !== payload\.resourceURI \|\|[\s\S]*iframeIdentity\.toolName !== payload\.toolName/)
-  assert.match(host, /<iframe[\s\S]*key=\{iframeKey\}[\s\S]*sandbox="allow-scripts"/)
+  assert.match(host, /<iframe[\s\S]*key=\{iframeKey\}[\s\S]*sandbox=\{frameSandbox\('allow-scripts'\)\}/)
   assert.doesNotMatch(host, /allow-same-origin/)
 
   const lifecycle = host.slice(host.indexOf('useLayoutEffect(() => {\n    documentGenerationRef'), host.indexOf('\n  useEffect(() => {\n    const respond'))

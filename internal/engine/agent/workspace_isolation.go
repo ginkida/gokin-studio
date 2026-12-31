@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -125,17 +126,9 @@ func prepareGitWorktree(baseWorkDir string, applyBackOnSuccess bool) (*isolatedW
 	}
 
 	worktreeDir := filepath.Join(parent, "workspace")
-	cmd := exec.Command(
-		"git",
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-C", baseWorkDir,
-		"worktree", "add", "--detach", worktreeDir, "HEAD",
-	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
+	if _, err := runGitCommand(baseWorkDir, "worktree", "add", "--detach", worktreeDir, "HEAD"); err != nil {
 		_ = os.RemoveAll(parent)
-		return nil, fmt.Errorf("git worktree add failed: %s", strings.TrimSpace(string(output)))
+		return nil, err
 	}
 
 	return &isolatedWorkspace{
@@ -144,20 +137,13 @@ func prepareGitWorktree(baseWorkDir string, applyBackOnSuccess bool) (*isolatedW
 		Strategy:           "git_worktree",
 		ApplyBackOnSuccess: applyBackOnSuccess,
 		cleanup: func() error {
-			cmd := exec.Command(
-				"git",
-				"-c", "core.hooksPath=/dev/null",
-				"-c", "core.fsmonitor=false",
-				"-C", baseWorkDir,
-				"worktree", "remove", "--force", worktreeDir,
-			)
-			output, err := cmd.CombinedOutput()
+			_, err := runGitCommand(baseWorkDir, "worktree", "remove", "--force", worktreeDir)
 			removeErr := os.RemoveAll(parent)
 			if err != nil {
 				if removeErr != nil {
-					return fmt.Errorf("git worktree remove failed: %s; cleanup failed: %w", strings.TrimSpace(string(output)), removeErr)
+					return fmt.Errorf("%w; cleanup failed: %w", err, removeErr)
 				}
-				return fmt.Errorf("git worktree remove failed: %s", strings.TrimSpace(string(output)))
+				return err
 			}
 			return removeErr
 		},
@@ -303,12 +289,10 @@ func runGitCommand(workDir string, args ...string) ([]byte, error) {
 }
 
 func runGitCommandWithInput(workDir string, input []byte, args ...string) ([]byte, error) {
-	cmdArgs := []string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-C", workDir,
+	cmdArgs, err := git.SafeArgs(context.Background(), workDir, append([]string{"-C", workDir}, args...)...)
+	if err != nil {
+		return nil, err
 	}
-	cmdArgs = append(cmdArgs, args...)
 	cmd := exec.Command("git", cmdArgs...)
 	if len(input) > 0 {
 		cmd.Stdin = bytes.NewReader(input)

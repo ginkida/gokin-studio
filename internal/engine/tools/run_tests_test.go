@@ -95,8 +95,27 @@ func TestParseGoTestResultsSortsFailedPackages(t *testing.T) {
 	}
 }
 
+// The sandbox hides the home directory, so go.mod above the package is only
+// readable when the sandbox covers the whole project.
+func TestRunTestsInSubdirectoryOfProjectInHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	root, err := os.MkdirTemp(home, ".gokin-run-tests-")
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	checkRunTestsInSubdirectory(t, root)
+}
+
 func TestRunTestsPathCanBeGoTestFile(t *testing.T) {
-	root := t.TempDir()
+	checkRunTestsInSubdirectory(t, t.TempDir())
+}
+
+func checkRunTestsInSubdirectory(t *testing.T, root string) {
+	t.Helper()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/run-tests-file\n\ngo 1.25\n"), 0644); err != nil {
 		t.Fatal(err)
 	}

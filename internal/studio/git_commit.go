@@ -3,6 +3,7 @@ package studio
 import (
 	"context"
 	"fmt"
+	"github.com/ginkida/gokin-studio/internal/engine/git"
 	"github.com/ginkida/gokin-studio/internal/engine/wsl"
 	"os/exec"
 	"strings"
@@ -21,8 +22,9 @@ type CommitResult struct {
 // context panel's one-click commit composer.
 //
 // Errors when: the message is empty, the project/dir isn't a git repo, there's
-// nothing to commit, or git fails (e.g. user.name/user.email not configured, a
-// pre-commit hook rejects). git's combined output is surfaced in the error so
+// nothing to commit, or git fails (e.g. user.name/user.email not configured, or
+// a file needs a filter only the repository defines). Repository hooks do not
+// run. git's combined output is surfaced in the error so
 // the user can see exactly why it failed.
 func (s *Studio) CommitChanges(projectID, message string) (*CommitResult, error) {
 	if err := validateRPCText("commit message", message, CommitMessageMaxBytes, true); err != nil {
@@ -95,7 +97,10 @@ func (s *Studio) commitChangesAt(dir, projectName, message string) (*CommitResul
 func runGitErr(dir string, timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	full := append([]string{"-C", dir}, args...)
+	full, err := git.SafeArgs(ctx, dir, append([]string{"-C", dir}, args...)...)
+	if err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, "git", full...)
 	wsl.ApplyGit(cmd, dir, append([]string{"git"}, full...))
 	cmd.WaitDelay = gitWaitDelay
@@ -105,7 +110,7 @@ func runGitErr(dir string, timeout time.Duration, args ...string) (string, error
 	// writer, and cappedCommandOutput keeps noisy hooks memory-safe.
 	cmd.Stdout = output
 	cmd.Stderr = output
-	err := cmd.Run()
+	err = cmd.Run()
 	return strings.TrimSpace(output.String()), err
 }
 
